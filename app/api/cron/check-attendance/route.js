@@ -45,12 +45,12 @@ export async function GET(request) {
     }).select("sessionId");
 
     const submittedSessionIds = new Set(
-      attendances.map((a) => a.sessionId.toString()),
+      attendances.map((a) => a.sessionId.toString())
     );
 
     // 4. Identify missed sessions
     const missedSessions = sessions.filter(
-      (s) => !submittedSessionIds.has(s._id.toString()),
+      (s) => !submittedSessionIds.has(s._id.toString())
     );
 
     if (missedSessions.length === 0) {
@@ -139,43 +139,6 @@ export async function GET(request) {
       </div>
     `;
 
-    // 6. Find the CR for each missed session
-    for (const session of missedSessions) {
-      const query = { role: "cr", semester: session.semester };
-
-      // If it's a senior class, try to find the CR with that specific major.
-      if (session.major) {
-        query.major = session.major;
-      }
-
-      let cr = await User.findOne(query);
-
-      // Fallback: If no CR found specifically for the major, just find any CR for the semester
-      if (!cr && session.major) {
-        cr = await User.findOne({ role: "cr", semester: session.semester });
-      }
-
-      const crName = cr ? cr.name : "No CR Found";
-      const crPhone = cr && cr.phone ? cr.phone : "N/A";
-      const majorText = session.major ? session.major.toUpperCase() : "N/A";
-
-      emailHtml += `
-        <tr>
-          <td style="padding: 8px; border: 1px solid #ddd;"><b>${session.semester}</b> Semester</td>
-          <td style="padding: 8px; border: 1px solid #ddd;">${majorText}</td>
-          <td style="padding: 8px; border: 1px solid #ddd;">${crName}</td>
-          <td style="padding: 8px; border: 1px solid #ddd;">${crPhone}</td>
-        </tr>
-      `;
-    }
-
-    emailHtml += `
-          </tbody>
-        </table>
-        <p style="margin-top: 20px; color: #4b5563;">Please contact the respective CRs and ask them to submit the attendance immediately.</p>
-      </div>
-    `;
-
     // 7. Send the Email
     await transporter.sendMail({
       from: "accbba2026@gmail.com",
@@ -192,7 +155,7 @@ export async function GET(request) {
     console.error("Cron Job Error:", error);
     return NextResponse.json(
       { success: false, error: error.message },
-      { status: 500 },
+      { status: 500 }
     );
   }
 }
