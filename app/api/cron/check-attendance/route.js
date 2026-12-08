@@ -20,10 +20,10 @@ export async function GET(request) {
     await connectToDatabase();
 
     // 1. Security Check (Optional but highly recommended for production)
-    // const authHeader = request.headers.get("authorization");
-    // if (authHeader !== `Bearer ${process.env.CRON_SECRET}`) {
-    //   return new Response("Unauthorized", { status: 401 });
-    // }
+    const authHeader = request.headers.get("authorization");
+    if (authHeader !== `Bearer ${process.env.CRON_SECRET}`) {
+      return new Response("Unauthorized", { status: 401 });
+    }
 
     // ✅ Get today's date in Bangladesh Time (UTC+6) in YYYY-MM-DD format
     const now = new Date();

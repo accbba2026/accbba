@@ -1,8 +1,0 @@
-{
-  "crons": [
-    {
-      "path": "/api/cron/check-attendance",
-      "schedule": "26 11 * * *"
-    }
-  ]
-}
