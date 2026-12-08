@@ -6,7 +6,6 @@ import { jwtVerify } from "jose";
 const JWT_SECRET = new TextEncoder().encode(process.env.JWT_SECRET);
 
 // API Route Permissions Configuration
-// Define which roles can access which API endpoints
 const apiPermissions = {
   // Admin only APIs
   adminOnly: [
@@ -53,6 +52,8 @@ const apiPermissions = {
     "/api/auth/change-password-otp",
     "/api/auth/verify-change-password-otp",
     "/api/auth/resend-change-password-otp",
+    // ✅ ADDED: Exempt the cron job so it doesn't redirect to login
+    "/api/cron/check-attendance", 
   ],
 
   // Everyone can access (authenticated users only)
@@ -88,7 +89,7 @@ export async function middleware(request) {
     return NextResponse.next();
   }
 
-  // Check if it's a public API
+  // ✅ Check if it's a public API (This now includes your cron route)
   if (matchesPath(pathname, apiPermissions.publicApis)) {
     return NextResponse.next();
   }
