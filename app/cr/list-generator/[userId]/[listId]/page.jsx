@@ -627,7 +627,7 @@ export default function SingleList() {
                 </span>
                 <button
                   onClick={() => handleRemoveColumn(col)}
-                  className="opacity-0 group-hover:opacity-100 text-red-400 hover:text-red-600 transition-opacity"
+                  className="opacity-0 opacity-100 text-red-400 hover:text-red-600 transition-opacity"
                   title="Delete Column"
                 >
                   <FiX size={14} />
@@ -723,8 +723,8 @@ export default function SingleList() {
                       onBlur={(e) =>
                         handleCellChange(row._id, col, e.target.value)
                       }
-                      className="w-full text-gray-900 h-full px-1.5 sm:px-3 py-1.5 sm:py-2 text-[10px] sm:text-sm bg-transparent focus:outline-none focus:ring-2 focus:ring-inset focus:ring-indigo-500 placeholder-gray-300"
-                      placeholder="..."
+                      className="w-full text-gray-900 text-center h-full px-1.5 sm:px-3 py-1.5 sm:py-2 text-[10px] sm:text-sm bg-transparent focus:outline-none focus:ring-2 focus:ring-inset focus:ring-indigo-500 placeholder-gray-300"
+                      placeholder=""
                     />
                   </div>
                 ))}
@@ -732,10 +732,10 @@ export default function SingleList() {
                 <div className="flex-none w-[220px] sm:w-[340px] border-r border-gray-100 bg-gray-50/30"></div>
 
                 {/* Delete Row Button */}
-                <div className="flex-none w-8 sm:w-12 px-1 sm:px-2 flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity">
+                <div className="flex-none w-8 sm:w-12 px-1 sm:px-2 flex items-center justify-center opacity-0 opacity-100 transition-opacity">
                   <button
                     onClick={() => handleRemoveRow(row._id)}
-                    className="p-1 sm:p-1.5 text-red-500 hover:bg-red-50 rounded-lg"
+                    className="p-1 sm:p-1.5 text-red-500 bg-red-50 rounded-lg"
                     title="Remove Row"
                   >
                     <FiTrash2 size={14} className="sm:w-4 sm:h-4" />

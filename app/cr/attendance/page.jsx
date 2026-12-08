@@ -41,8 +41,8 @@ const CRAttendancePage = () => {
   const [startDate, setStartDate] = useState("");
   const [endDate, setEndDate] = useState("");
 
-  // ✅ NEW — Major filter (7th/8th only)
-  const [majorFilter, setMajorFilter] = useState("finance & banking");
+  // ✅ Major filter (7th/8th only) — defaults to user's own major
+  const [majorFilter, setMajorFilter] = useState("");
 
   // Add attendance modal
   const [showAddModal, setShowAddModal] = useState(false);
@@ -64,6 +64,8 @@ const CRAttendancePage = () => {
 
   const userSemester = user?.semester || "1st";
   const isSenior = SENIOR_SEMESTERS.includes(userSemester);
+  // ✅ 7th semester gets the "today-only session" behavior
+  const isSeventhSemester = userSemester === "7th";
 
   // ---- helpers ----
   const formatToDDMMYYYY = (dateStr) => {
@@ -156,18 +158,16 @@ const CRAttendancePage = () => {
     fetchAttendanceWithRange(userSemester, start, end, majorFilter);
   };
 
-  // ✅ NEW — major filter change handler
+  // ✅ major filter change handler
   const handleMajorFilterChange = (newMajor) => {
     setMajorFilter(newMajor);
     if (startDate && endDate) {
       fetchAttendanceWithRange(userSemester, startDate, endDate, newMajor);
     }
-    // Reload the student roster for that major too
     fetchStudents(newMajor);
   };
 
   // ---- fetch students ----
-  // ✅ majorOverride — if provided, fetch students of that specific major
   const fetchStudents = async (majorOverride) => {
     setLoadingStudents(true);
     try {
@@ -200,9 +200,9 @@ const CRAttendancePage = () => {
       setStartDate(start);
       setEndDate(end);
 
-      // ✅ For 7th/8th default to "finance & banking", for others use ""
+      // ✅ Default major is the user's OWN major (not hardcoded)
       const isSeniorUser = ["7th", "8th"].includes(userSemester);
-      const initialMajor = isSeniorUser ? "finance & banking" : "";
+      const initialMajor = isSeniorUser ? user?.major || "" : "";
 
       setMajorFilter(initialMajor);
       fetchStudents(initialMajor);
@@ -306,6 +306,28 @@ const CRAttendancePage = () => {
   const removeStudent = (studentId) => {
     setSelectedStudentIds(selectedStudentIds.filter((id) => id !== studentId));
   };
+
+  // ✅ Sessions visible in the Mark-Attendance modal.
+  //    For 7th semester: ONLY today's session (if one exists).
+  const availableSessionsForMarking = isSeventhSemester
+    ? classSessions.filter((s) => s.date === getTodayDateForStorage())
+    : classSessions;
+
+  // ✅ Auto-select the (only) today session for 7th semester when modal opens
+  useEffect(() => {
+    if (showAddModal && isSeventhSemester) {
+      const today = getTodayDateForStorage();
+      const todaySessions = classSessions.filter((s) => s.date === today);
+      if (todaySessions.length > 0) {
+        const sess = todaySessions[0];
+        setSelectedSessionId(sess._id);
+        if (sess.major) fetchStudents(sess.major);
+      } else {
+        setSelectedSessionId("");
+      }
+    }
+    //eslint-disable-next-line
+  }, [showAddModal, isSeventhSemester, classSessions]);
 
   // ---- submit attendance ----
   const handleSubmitAttendance = async (e) => {
@@ -516,8 +538,6 @@ const CRAttendancePage = () => {
     );
   };
 
-  // When a session is selected in the Mark-Attendance modal, load the students
-  // of that session's major so the picker shows the right set.
   const handleSessionSelect = async (sessionId) => {
     setSelectedSessionId(sessionId);
     const sess = classSessions.find((s) => s._id === sessionId);
@@ -663,10 +683,10 @@ const CRAttendancePage = () => {
                 <FiCalendar className="text-3xl text-white" />
               </div>
               <div>
-                <h1 className="text-2xl md:text-3xl font-bold text-gray-900 tracking-tight">
+                <h1 className="text-xl md:text-3xl font-bold text-gray-900 tracking-tight">
                   Attendance Management
                 </h1>
-                <p className="text-gray-500 font-medium mt-1">
+                <p className="text-gray-500 text-sm md:text-md font-medium mt-1">
                   {userSemester} Semester Tracking Panel
                   {isSenior && user?.major && (
                     <span className="ml-2 inline-flex items-center gap-1 text-xs font-semibold text-indigo-700 bg-indigo-50 px-2 py-0.5 rounded-full">
@@ -696,7 +716,7 @@ const CRAttendancePage = () => {
                     setSessionNote("");
                     setShowSessionModal(true);
                   }}
-                  className="flex-1 md:flex-none flex items-center justify-center gap-2 px-6 py-3 bg-white border border-indigo-200 text-indigo-700 font-semibold rounded-xl hover:bg-indigo-50 hover:shadow-sm transition-all"
+                  className="text-xs md:text-sm flex-1 md:flex-none flex items-center justify-center gap-2 px-6 py-3 bg-white border border-indigo-200 text-indigo-700 font-semibold rounded-xl hover:bg-indigo-50 hover:shadow-sm transition-all"
                 >
                   <FiCalendar className="text-lg" />
                   New Class Session
@@ -752,7 +772,6 @@ const CRAttendancePage = () => {
           </div>
 
           <div className="flex flex-col sm:flex-row gap-3 md:gap-4 items-end w-full xl:w-auto flex-wrap">
-            {/* ✅ NEW — Major filter (senior only) */}
             {isSenior && (
               <div className="w-full sm:w-auto">
                 <label className="block text-gray-500 mb-1.5 text-xs font-semibold uppercase tracking-wider flex items-center gap-1">
@@ -890,11 +909,6 @@ const CRAttendancePage = () => {
                                 <div className="text-gray-800 font-bold">
                                   {formatTableDateShort(session.date)}
                                 </div>
-                                <div className="text-[10px] font-semibold uppercase text-indigo-600 bg-indigo-50 rounded px-1 inline-block capitalize">
-                                  {session.major
-                                    ? session.major.split(" ")[0]
-                                    : "—"}
-                                </div>
                                 <button
                                   onClick={() =>
                                     handleDeleteSession(
@@ -1004,8 +1018,6 @@ const CRAttendancePage = () => {
                                   session.date,
                                   student._id,
                                 );
-                                // ✅ Only show mark for students whose major
-                                //   matches the session (otherwise em-dash)
                                 const matchesMajor =
                                   !session.major ||
                                   session.major === student.major;
@@ -1210,31 +1222,31 @@ const CRAttendancePage = () => {
 
         {/* Create Session Modal (senior only) */}
         {showSessionModal && isSenior && (
-          <div className="fixed inset-0 bg-slate-900/40 backdrop-blur-sm flex items-center justify-center z-50 p-4 animate-fade-in">
+          <div className="fixed inset-0 bg-slate-900/40 backdrop-blur-sm flex items-center justify-center z-50 p-3 sm:p-4 animate-fade-in">
             <div className="bg-white rounded-[24px] shadow-2xl w-full max-w-md overflow-hidden flex flex-col border border-gray-100">
-              <div className="bg-gray-50/50 flex justify-between items-center px-6 py-5 border-b border-gray-100">
-                <div className="flex items-center gap-3">
-                  <div className="bg-indigo-100 p-2 rounded-lg">
-                    <FiCalendar className="text-indigo-600 text-xl" />
+              <div className="bg-gray-50/50 flex justify-between items-center px-4 sm:px-6 py-3 sm:py-5 border-b border-gray-100">
+                <div className="flex items-center gap-2 sm:gap-3">
+                  <div className="bg-indigo-100 p-1.5 sm:p-2 rounded-lg">
+                    <FiCalendar className="text-indigo-600 text-lg sm:text-xl" />
                   </div>
-                  <h2 className="text-xl font-bold text-gray-900">
+                  <h2 className="text-lg sm:text-xl font-bold text-gray-900">
                     New Class Session
                   </h2>
                 </div>
                 <button
                   onClick={() => setShowSessionModal(false)}
-                  className="p-2 text-gray-400 hover:text-gray-700 hover:bg-gray-100 rounded-full transition-colors"
+                  className="p-1.5 sm:p-2 text-gray-400 hover:text-gray-700 hover:bg-gray-100 rounded-full transition-colors"
                 >
-                  <FiX size={22} />
+                  <FiX size={20} />
                 </button>
               </div>
 
               <form
                 onSubmit={handleCreateSession}
-                className="p-6 space-y-5 flex-1"
+                className="p-4 sm:p-6 space-y-3 sm:space-y-5 flex-1"
               >
                 <div>
-                  <label className="block text-gray-700 font-medium mb-2">
+                  <label className="block text-gray-700 font-medium mb-1.5 text-sm sm:text-base">
                     Date *
                   </label>
                   <input
@@ -1243,22 +1255,22 @@ const CRAttendancePage = () => {
                     onChange={(e) => setSessionDate(e.target.value)}
                     required
                     max={getTodayDateForStorage()}
-                    className="w-full px-4 py-3 border border-gray-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500 text-gray-700 font-medium"
+                    className="w-full px-3 sm:px-4 py-2 sm:py-3 text-sm sm:text-base border border-gray-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500 text-gray-700 font-medium"
                   />
-                  <p className="text-xs text-gray-500 mt-1">
+                  <p className="text-[11px] sm:text-xs text-gray-500 mt-1">
                     Defaults to today. Cannot be a future date.
                   </p>
                 </div>
 
                 <div>
-                  <label className="block text-gray-700 font-medium mb-2 flex items-center gap-2">
+                  <label className="block text-gray-700 font-medium mb-1.5 text-sm sm:text-base flex items-center gap-2">
                     <FiBriefcase className="text-indigo-500" /> Major *
                   </label>
                   <select
                     value={sessionMajor}
                     onChange={(e) => setSessionMajor(e.target.value)}
                     required
-                    className="w-full px-4 py-3 border border-gray-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500 bg-white text-gray-700 font-medium capitalize"
+                    className="w-full px-3 sm:px-4 py-2 sm:py-3 text-sm sm:text-base border border-gray-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500 bg-white text-gray-700 font-medium capitalize"
                   >
                     <option value="">— Select a major —</option>
                     {MAJOR_OPTIONS.map((m) => (
@@ -1270,30 +1282,30 @@ const CRAttendancePage = () => {
                       </option>
                     ))}
                   </select>
-                  <p className="text-xs text-gray-500 mt-1">
+                  <p className="text-[11px] sm:text-xs text-gray-500 mt-1">
                     You can create a session for any major in your semester.
                   </p>
                 </div>
 
                 <div>
-                  <label className="block text-gray-700 font-medium mb-2">
+                  <label className="block text-gray-700 font-medium mb-1.5 text-sm sm:text-base">
                     Note (optional)
                   </label>
                   <textarea
                     value={sessionNote}
                     onChange={(e) => setSessionNote(e.target.value)}
-                    rows={3}
+                    rows={2}
                     maxLength={200}
                     placeholder='e.g., "Guest lecture", "No students came" etc.'
-                    className="w-full px-4 py-3 border border-gray-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500 text-gray-700 resize-none"
+                    className="w-full px-3 sm:px-4 py-2 sm:py-3 text-sm sm:text-base border border-gray-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500 text-gray-700 resize-none"
                   />
                 </div>
 
-                <div className="flex gap-3 pt-2">
+                <div className="flex gap-2 sm:gap-3 pt-1 sm:pt-2">
                   <button
                     type="button"
                     onClick={() => setShowSessionModal(false)}
-                    className="w-1/3 px-4 py-3 bg-white border border-gray-200 text-gray-700 font-bold rounded-xl hover:bg-gray-50 transition-colors"
+                    className="w-1/3 px-3 sm:px-4 py-2.5 sm:py-3 text-sm sm:text-base bg-white border border-gray-200 text-gray-700 font-bold rounded-xl hover:bg-gray-50 transition-colors"
                   >
                     Cancel
                   </button>
@@ -1302,11 +1314,11 @@ const CRAttendancePage = () => {
                     disabled={
                       sessionSubmitting || !sessionDate || !sessionMajor
                     }
-                    className="flex-1 px-4 py-3 bg-gradient-to-r from-indigo-500 to-indigo-700 text-white font-bold rounded-xl hover:from-indigo-600 hover:to-indigo-800 shadow-md shadow-indigo-200 transition-all disabled:opacity-50 disabled:shadow-none flex items-center justify-center gap-2"
+                    className="flex-1 px-3 sm:px-4 py-2.5 sm:py-3 text-sm sm:text-base bg-gradient-to-r from-indigo-500 to-indigo-700 text-white font-bold rounded-xl hover:from-indigo-600 hover:to-indigo-800 shadow-md shadow-indigo-200 transition-all disabled:opacity-50 disabled:shadow-none flex items-center justify-center gap-2"
                   >
                     {sessionSubmitting ? (
                       <>
-                        <div className="animate-spin rounded-full h-5 w-5 border-b-2 border-white"></div>
+                        <div className="animate-spin rounded-full h-4 w-4 sm:h-5 sm:w-5 border-b-2 border-white"></div>
                         Creating...
                       </>
                     ) : (
@@ -1323,45 +1335,63 @@ const CRAttendancePage = () => {
 
         {/* Add Attendance Modal */}
         {showAddModal && (
-          <div className="fixed inset-0 bg-slate-900/40 backdrop-blur-sm flex items-center justify-center z-50 p-4 animate-fade-in">
+          <div className="fixed inset-0 bg-slate-900/40 backdrop-blur-sm flex items-center justify-center z-50 p-2 sm:p-4 animate-fade-in">
             <div className="bg-white rounded-[24px] shadow-2xl w-full max-w-2xl max-h-[90vh] overflow-hidden flex flex-col border border-gray-100 transform transition-all">
-              <div className="bg-gray-50/50 flex justify-between items-center px-6 py-5 border-b border-gray-100">
-                <div className="flex items-center gap-3">
-                  <div className="bg-emerald-100 p-2 rounded-lg">
-                    <FiPlus className="text-emerald-600 text-xl" />
+              <div className="bg-gray-50/50 flex justify-between items-center px-4 sm:px-6 py-3 sm:py-5 border-b border-gray-100">
+                <div className="flex items-center gap-2 sm:gap-3">
+                  <div className="bg-emerald-100 p-1.5 sm:p-2 rounded-lg">
+                    <FiPlus className="text-emerald-600 text-lg sm:text-xl" />
                   </div>
-                  <h2 className="text-xl font-bold text-gray-900">
+                  <h2 className="text-lg sm:text-xl font-bold text-gray-900">
                     Log New Attendance
                   </h2>
                 </div>
                 <button
                   onClick={() => setShowAddModal(false)}
-                  className="p-2 text-gray-400 hover:text-gray-700 hover:bg-gray-100 rounded-full transition-colors"
+                  className="p-1.5 sm:p-2 text-gray-400 hover:text-gray-700 hover:bg-gray-100 rounded-full transition-colors"
                 >
-                  <FiX size={22} />
+                  <FiX size={20} />
                 </button>
               </div>
 
               <form
                 onSubmit={handleSubmitAttendance}
-                className="p-6 overflow-y-auto custom-scrollbar flex-1 space-y-6"
+                className="p-4 sm:p-6 overflow-y-auto custom-scrollbar flex-1 space-y-4 sm:space-y-6"
               >
                 {isSenior ? (
                   <div>
-                    <label className="block text-gray-800 font-bold mb-2">
-                      Select Class Session *
+                    <label className="block text-gray-800 font-bold mb-1.5 sm:mb-2 text-sm sm:text-base">
+                      {isSeventhSemester
+                        ? "Today's Class Session *"
+                        : "Select Class Session *"}
                     </label>
-                    <p className="text-xs text-gray-500 mb-3">
-                      You can mark attendance for any major in your semester.
-                    </p>
-                    {classSessions.length === 0 ? (
-                      <div className="bg-amber-50 border border-amber-200 rounded-xl p-4 text-sm text-amber-800 flex items-start gap-2">
+                    {isSeventhSemester ? (
+                      <p className="text-[11px] sm:text-xs text-gray-500 mb-2 sm:mb-3">
+                        Only today's session is shown for 7th semester.
+                      </p>
+                    ) : (
+                      <p className="text-[11px] sm:text-xs text-gray-500 mb-2 sm:mb-3">
+                        You can mark attendance for any major in your semester.
+                      </p>
+                    )}
+                    {availableSessionsForMarking.length === 0 ? (
+                      <div className="bg-amber-50 border border-amber-200 rounded-xl p-3 sm:p-4 text-xs sm:text-sm text-amber-800 flex items-start gap-2">
                         <FiInfo className="text-lg shrink-0 mt-0.5" />
                         <div>
-                          No class sessions found in this date range. Close this
-                          dialog and click{" "}
-                          <strong>&ldquo;New Class Session&rdquo;</strong>{" "}
-                          first.
+                          {isSeventhSemester ? (
+                            <>
+                              No session found for today. Close this dialog and
+                              click <strong>&ldquo;New Class Session&rdquo;</strong>{" "}
+                              to create one for today.
+                            </>
+                          ) : (
+                            <>
+                              No class sessions found in this date range. Close
+                              this dialog and click{" "}
+                              <strong>&ldquo;New Class Session&rdquo;</strong>{" "}
+                              first.
+                            </>
+                          )}
                         </div>
                       </div>
                     ) : (
@@ -1369,10 +1399,10 @@ const CRAttendancePage = () => {
                         value={selectedSessionId}
                         onChange={(e) => handleSessionSelect(e.target.value)}
                         required
-                        className="w-full px-4 py-3 border border-gray-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-emerald-500 bg-white text-gray-700 font-medium"
+                        className="w-full px-3 sm:px-4 py-2.5 sm:py-3 text-sm sm:text-base border border-gray-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-emerald-500 bg-white text-gray-700 font-medium"
                       >
                         <option value="">— Select a session —</option>
-                        {classSessions.map((s) => (
+                        {availableSessionsForMarking.map((s) => (
                           <option key={s._id} value={s._id}>
                             {formatToDDMMYYYY(s.date)} ·{" "}
                             {s.major
@@ -1395,13 +1425,13 @@ const CRAttendancePage = () => {
                     )}
                   </div>
                 ) : (
-                  <div className="bg-blue-50 border border-blue-100 rounded-xl p-4 flex items-start gap-3">
-                    <FiCalendar className="text-blue-500 text-xl shrink-0 mt-0.5" />
+                  <div className="bg-blue-50 border border-blue-100 rounded-xl p-3 sm:p-4 flex items-start gap-2 sm:gap-3">
+                    <FiCalendar className="text-blue-500 text-lg sm:text-xl shrink-0 mt-0.5" />
                     <div>
-                      <h4 className="font-semibold text-blue-900 text-sm">
+                      <h4 className="font-semibold text-blue-900 text-xs sm:text-sm">
                         Recording for Today
                       </h4>
-                      <p className="text-blue-700 text-xs mt-1">
+                      <p className="text-blue-700 text-[11px] sm:text-xs mt-0.5 sm:mt-1">
                         Date automatically set to{" "}
                         <strong>{formatToDDMMYYYY(selectedDate)}</strong>. A
                         class session will be auto-created for this date.
@@ -1410,56 +1440,13 @@ const CRAttendancePage = () => {
                   </div>
                 )}
 
-                {/* bulk add */}
-                <div className="bg-white border border-gray-200 rounded-xl p-5 shadow-sm">
-                  <label className="block text-gray-800 font-bold mb-2">
-                    Bulk Add by College ID
-                  </label>
-                  <p className="text-xs text-gray-500 mb-3">
-                    Paste multiple IDs separated by commas or spaces.
-                  </p>
-                  <div className="block md:flex gap-3">
-                    <input
-                      type="text"
-                      id="collegeIdsInput"
-                      placeholder="e.g., 521017, 521018..."
-                      className="flex-1 w-full md:w-auto text-gray-700 px-4 py-3 bg-gray-50 border border-gray-200 rounded-xl focus:bg-white focus:ring-2 focus:ring-emerald-500 focus:border-emerald-500 transition-all font-mono text-sm outline-none"
-                      onKeyDown={(e) => {
-                        if (e.key === "Enter") {
-                          e.preventDefault();
-                          const input =
-                            document.getElementById("collegeIdsInput");
-                          if (input && input.value) {
-                            addMultipleStudents(input.value);
-                            input.value = "";
-                          }
-                        }
-                      }}
-                    />
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const input =
-                          document.getElementById("collegeIdsInput");
-                        if (input && input.value) {
-                          addMultipleStudents(input.value);
-                          input.value = "";
-                        }
-                      }}
-                      className="mt-2 w-full md:w-auto md:mt-0 px-6 py-3 bg-gray-800 text-white font-semibold rounded-xl hover:bg-gray-900 transition-colors shadow-sm"
-                    >
-                      Add
-                    </button>
-                  </div>
-                </div>
-
                 {/* search */}
                 <div>
-                  <label className="block text-gray-800 font-bold mb-3">
+                  <label className="block text-gray-800 font-bold mb-2 sm:mb-3 text-sm sm:text-base">
                     Search Individual Student
                   </label>
                   <div className="relative">
-                    <div className="absolute inset-y-0 left-0 pl-4 flex items-center pointer-events-none">
+                    <div className="absolute inset-y-0 left-0 pl-3 sm:pl-4 flex items-center pointer-events-none">
                       <FiSearch className="text-gray-400" />
                     </div>
                     <input
@@ -1467,21 +1454,21 @@ const CRAttendancePage = () => {
                       value={studentInput}
                       onChange={(e) => handleStudentSearch(e.target.value)}
                       placeholder="Type name or college ID..."
-                      className="w-full text-gray-700 pl-11 pr-4 py-3 bg-gray-50 border border-gray-200 rounded-xl focus:bg-white focus:ring-2 focus:ring-emerald-500 focus:border-emerald-500 transition-all outline-none"
+                      className="w-full text-gray-700 pl-9 sm:pl-11 pr-3 sm:pr-4 py-2.5 sm:py-3 text-sm sm:text-base bg-gray-50 border border-gray-200 rounded-xl focus:bg-white focus:ring-2 focus:ring-emerald-500 focus:border-emerald-500 transition-all outline-none"
                     />
                     {studentSuggestions.length > 0 && (
-                      <div className="absolute z-10 w-full bg-white border border-gray-200 rounded-xl mt-2 shadow-xl max-h-56 overflow-y-auto custom-scrollbar">
+                      <div className="absolute z-10 w-full bg-white border border-gray-200 rounded-xl mt-2 shadow-xl max-h-48 sm:max-h-56 overflow-y-auto custom-scrollbar">
                         {studentSuggestions.map((student) => (
                           <button
                             key={student._id}
                             type="button"
                             onClick={() => addStudent(student)}
-                            className="w-full text-left px-4 py-3 hover:bg-emerald-50 flex justify-between items-center border-b border-gray-50 last:border-b-0 transition-colors"
+                            className="w-full text-left px-3 sm:px-4 py-2.5 sm:py-3 text-sm sm:text-base hover:bg-emerald-50 flex justify-between items-center border-b border-gray-50 last:border-b-0 transition-colors"
                           >
                             <span className="font-semibold text-gray-700">
                               {student.name}
                             </span>
-                            <span className="text-xs font-mono bg-gray-100 text-gray-600 px-2 py-1 rounded">
+                            <span className="text-[10px] sm:text-xs font-mono bg-gray-100 text-gray-600 px-1.5 sm:px-2 py-0.5 sm:py-1 rounded">
                               {student.collegeId}
                             </span>
                           </button>
@@ -1494,23 +1481,23 @@ const CRAttendancePage = () => {
                 {/* selected */}
                 {selectedStudentIds.length > 0 && (
                   <div className="animate-fade-in">
-                    <div className="flex justify-between items-center mb-3 border-b border-gray-100 pb-2">
-                      <label className="text-gray-800 font-bold flex items-center gap-2">
+                    <div className="flex justify-between items-center mb-2 sm:mb-3 border-b border-gray-100 pb-2">
+                      <label className="text-gray-800 font-bold flex items-center gap-2 text-sm sm:text-base">
                         Marking Present
-                        <span className="bg-emerald-100 text-emerald-700 px-2.5 py-0.5 rounded-full text-xs">
+                        <span className="bg-emerald-100 text-emerald-700 px-2 sm:px-2.5 py-0.5 rounded-full text-[10px] sm:text-xs">
                           {selectedStudentIds.length} students
                         </span>
                       </label>
                       <button
                         type="button"
                         onClick={() => setSelectedStudentIds([])}
-                        className="text-xs font-semibold text-red-500 hover:text-red-700"
+                        className="text-[10px] sm:text-xs font-semibold text-red-500 hover:text-red-700"
                       >
                         Clear All
                       </button>
                     </div>
 
-                    <div className="bg-gray-50 border border-gray-200 rounded-xl max-h-[220px] overflow-y-auto custom-scrollbar p-1">
+                    <div className="bg-gray-50 border border-gray-200 rounded-xl max-h-[180px] sm:max-h-[220px] overflow-y-auto custom-scrollbar p-1">
                       {selectedStudentIds.map((studentId) => {
                         const student = students.find(
                           (s) => s._id === studentId,
@@ -1519,17 +1506,17 @@ const CRAttendancePage = () => {
                         return (
                           <div
                             key={studentId}
-                            className="flex justify-between items-center p-3 bg-white mb-1 rounded-lg border border-gray-100 shadow-sm"
+                            className="flex justify-between items-center p-2 sm:p-3 bg-white mb-1 rounded-lg border border-gray-100 shadow-sm"
                           >
-                            <div className="flex items-center gap-3">
-                              <div className="w-8 h-8 rounded-full bg-emerald-100 text-emerald-700 flex items-center justify-center font-bold text-xs">
+                            <div className="flex items-center gap-2 sm:gap-3">
+                              <div className="w-7 h-7 sm:w-8 sm:h-8 rounded-full bg-emerald-100 text-emerald-700 flex items-center justify-center font-bold text-[10px] sm:text-xs">
                                 {student.name.charAt(0)}
                               </div>
                               <div>
-                                <p className="font-bold text-gray-800 text-sm">
+                                <p className="font-bold text-gray-800 text-xs sm:text-sm">
                                   {student.name}
                                 </p>
-                                <p className="text-xs text-gray-500 font-mono">
+                                <p className="text-[10px] sm:text-xs text-gray-500 font-mono">
                                   {student.collegeId}
                                 </p>
                               </div>
@@ -1537,10 +1524,10 @@ const CRAttendancePage = () => {
                             <button
                               type="button"
                               onClick={() => removeStudent(studentId)}
-                              className="p-1.5 text-gray-400 hover:text-red-500 hover:bg-red-50 rounded-md transition-colors"
+                              className="p-1 sm:p-1.5 text-gray-400 hover:text-red-500 hover:bg-red-50 rounded-md transition-colors"
                               title="Remove"
                             >
-                              <FiX size={18} />
+                              <FiX size={16} />
                             </button>
                           </div>
                         );
@@ -1550,11 +1537,11 @@ const CRAttendancePage = () => {
                 )}
 
                 {/* footer */}
-                <div className="flex gap-3 pt-6 border-t border-gray-100 mt-6 sticky bottom-0 bg-white">
+                <div className="flex gap-2 sm:gap-3 pt-3 sm:pt-6 border-t border-gray-100 mt-3 sm:mt-6 sticky bottom-0 bg-white">
                   <button
                     type="button"
                     onClick={() => setShowAddModal(false)}
-                    className="w-1/3 px-6 py-3.5 bg-white border border-gray-200 text-gray-700 font-bold rounded-xl hover:bg-gray-50 transition-colors"
+                    className="w-1/3 px-3 sm:px-6 py-2.5 sm:py-3.5 text-sm sm:text-base bg-white border border-gray-200 text-gray-700 font-bold rounded-xl hover:bg-gray-50 transition-colors"
                   >
                     Cancel
                   </button>
@@ -1564,18 +1551,18 @@ const CRAttendancePage = () => {
                       submitting ||
                       selectedStudentIds.length === 0 ||
                       (isSenior ? !selectedSessionId : !selectedDate) ||
-                      (isSenior && classSessions.length === 0)
+                      (isSenior && availableSessionsForMarking.length === 0)
                     }
-                    className="flex-1 px-6 py-3.5 bg-gradient-to-r from-emerald-500 to-green-600 text-white font-bold rounded-xl hover:from-emerald-600 hover:to-green-700 transition-all shadow-md shadow-emerald-200 disabled:opacity-50 disabled:shadow-none disabled:cursor-not-allowed flex items-center justify-center gap-2"
+                    className="flex-1 px-3 sm:px-6 py-2.5 sm:py-3.5 text-sm sm:text-base bg-gradient-to-r from-emerald-500 to-green-600 text-white font-bold rounded-xl hover:from-emerald-600 hover:to-green-700 transition-all shadow-md shadow-emerald-200 disabled:opacity-50 disabled:shadow-none disabled:cursor-not-allowed flex items-center justify-center gap-2"
                   >
                     {submitting ? (
                       <>
-                        <div className="animate-spin rounded-full h-5 w-5 border-b-2 border-white"></div>
+                        <div className="animate-spin rounded-full h-4 w-4 sm:h-5 sm:w-5 border-b-2 border-white"></div>
                         Processing...
                       </>
                     ) : (
                       <>
-                        <FiUserPlus className="text-lg" />
+                        <FiUserPlus className="text-base sm:text-lg" />
                         Submit {selectedStudentIds.length} Records
                       </>
                     )}
