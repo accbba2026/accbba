@@ -6,12 +6,12 @@ import User from "@/app/models/User";
 import { NextResponse } from "next/server";
 import nodemailer from "nodemailer";
 
-// Email transporter (using the same credentials as your OTP service)
+// ✅ Use Environment Variables for Email
 const transporter = nodemailer.createTransport({
   service: "gmail",
   auth: {
     user: "accbba2026@gmail.com",
-    pass: "fpbvhdtnwixrgvtm", // Consider moving this to process.env.EMAIL_PASS
+    pass: process.env.EMAIL_PASS, // Using the EMAIL_PASS from your .env
   },
 });
 
@@ -19,14 +19,16 @@ export async function GET(request) {
   try {
     await connectToDatabase();
 
-    // 1. Security Check (Optional but recommended)
-    // If you are calling this from a cron service like Vercel Cron, you can secure it.
+    // 1. Security Check (Optional but highly recommended for production)
     // const authHeader = request.headers.get("authorization");
     // if (authHeader !== `Bearer ${process.env.CRON_SECRET}`) {
     //   return new Response("Unauthorized", { status: 401 });
     // }
 
-    const todayStr = new Date().toISOString().split("T")[0];
+    // ✅ Get today's date in Bangladesh Time (UTC+6) in YYYY-MM-DD format
+    const now = new Date();
+    const bdTime = new Date(now.getTime() + 6 * 60 * 60 * 1000); 
+    const todayStr = bdTime.toISOString().split("T")[0];
 
     // 2. Find all sessions for today
     const sessions = await ClassSession.find({ date: todayStr });
@@ -52,7 +54,9 @@ export async function GET(request) {
     );
 
     if (missedSessions.length === 0) {
-      return NextResponse.json({ message: "All attendance submitted for today." });
+      return NextResponse.json({
+        message: "All attendance submitted for today.",
+      });
     }
 
     // 5. Build email content for missed sessions
@@ -74,16 +78,15 @@ export async function GET(request) {
 
     // 6. Find the CR for each missed session
     for (const session of missedSessions) {
-      // Find the CR for this semester/major
       const query = { role: "cr", semester: session.semester };
+      
+      // If it's a senior class, try to find the CR with that specific major.
       if (session.major) {
-        // If it's a senior class, try to find the CR with that specific major.
-        // If not found, fall back to any CR for that semester.
-        query.major = session.major; 
+        query.major = session.major;
       }
 
       let cr = await User.findOne(query);
-      
+
       // Fallback: If no CR found specifically for the major, just find any CR for the semester
       if (!cr && session.major) {
         cr = await User.findOne({ role: "cr", semester: session.semester });
@@ -118,11 +121,10 @@ export async function GET(request) {
       html: emailHtml,
     });
 
-    return NextResponse.json({ 
-      success: true, 
-      message: `Email sent for ${missedSessions.length} missed classes.` 
+    return NextResponse.json({
+      success: true,
+      message: `Email sent for ${missedSessions.length} missed classes.`,
     });
-
   } catch (error) {
     console.error("Cron Job Error:", error);
     return NextResponse.json(
