@@ -11,6 +11,7 @@ import {
   FaChalkboardTeacher,
   FaHistory
 } from "react-icons/fa";
+import { SiGoogleclassroom } from "react-icons/si";
 import { LuClipboardList } from "react-icons/lu";
 
 const Page = () => {
@@ -47,31 +48,17 @@ const Page = () => {
                 </div>
               </Link>
 
-              {/* Students Tab */}
+              {/* Class Schedule Tab */}
               <Link
-                href="/faculty/students"
-                className="group relative overflow-hidden bg-gradient-to-br from-blue-500 to-cyan-500 rounded-xl p-6 transition-all duration-300 hover:scale-105 hover:shadow-lg"
+                href="/faculty/class-schedule"
+                className="group relative overflow-hidden bg-gradient-to-br from-red-400 to-pink-500 rounded-xl p-6 transition-all duration-300 hover:scale-105 hover:shadow-lg"
               >
                 <div className="absolute top-0 right-0 w-20 h-20 bg-white/10 rounded-full -mt-10 -mr-10"></div>
                 <div className="absolute bottom-0 left-0 w-20 h-20 bg-white/10 rounded-full -mb-10 -ml-10"></div>
                 <div className="relative z-10">
-                  <FaUsers className="text-white text-3xl mb-3" />
-                  <h3 className="text-white font-semibold text-lg">Students</h3>
-                  <p className="text-white/80 text-sm mt-1">View all students</p>
-                </div>
-              </Link>
-
-              {/* Faculty Tab */}
-              <Link
-                href="/admin/faculty"
-                className="group relative overflow-hidden bg-gradient-to-br from-teal-500 to-emerald-500 rounded-xl p-6 transition-all duration-300 hover:scale-105 hover:shadow-lg"
-              >
-                <div className="absolute top-0 right-0 w-20 h-20 bg-white/10 rounded-full -mt-10 -mr-10"></div>
-                <div className="absolute bottom-0 left-0 w-20 h-20 bg-white/10 rounded-full -mb-10 -ml-10"></div>
-                <div className="relative z-10">
-                  <FaChalkboardTeacher className="text-white text-3xl mb-3" />
-                  <h3 className="text-white font-semibold text-lg">Faculty</h3>
-                  <p className="text-white/80 text-sm mt-1">Manage faculty members</p>
+                  <SiGoogleclassroom className="text-white text-3xl mb-3" />
+                  <h3 className="text-white font-semibold text-lg">Class Schedule</h3>
+                  <p className="text-white/80 text-sm mt-1">View and manage class schedules</p>
                 </div>
               </Link>
 
@@ -100,6 +87,34 @@ const Page = () => {
                   <FaCalendarCheck className="text-white text-3xl mb-3" />
                   <h3 className="text-white font-semibold text-lg">Attendance</h3>
                   <p className="text-white/80 text-sm mt-1">Track attendance</p>
+                </div>
+              </Link>
+
+                {/* Students Tab */}
+              <Link
+                href="/faculty/students"
+                className="group relative overflow-hidden bg-gradient-to-br from-blue-500 to-cyan-500 rounded-xl p-6 transition-all duration-300 hover:scale-105 hover:shadow-lg"
+              >
+                <div className="absolute top-0 right-0 w-20 h-20 bg-white/10 rounded-full -mt-10 -mr-10"></div>
+                <div className="absolute bottom-0 left-0 w-20 h-20 bg-white/10 rounded-full -mb-10 -ml-10"></div>
+                <div className="relative z-10">
+                  <FaUsers className="text-white text-3xl mb-3" />
+                  <h3 className="text-white font-semibold text-lg">Students</h3>
+                  <p className="text-white/80 text-sm mt-1">View all students</p>
+                </div>
+              </Link>
+
+              {/* Faculty Tab */}
+              <Link
+                href="/admin/faculty"
+                className="group relative overflow-hidden bg-gradient-to-br from-teal-500 to-emerald-500 rounded-xl p-6 transition-all duration-300 hover:scale-105 hover:shadow-lg"
+              >
+                <div className="absolute top-0 right-0 w-20 h-20 bg-white/10 rounded-full -mt-10 -mr-10"></div>
+                <div className="absolute bottom-0 left-0 w-20 h-20 bg-white/10 rounded-full -mb-10 -ml-10"></div>
+                <div className="relative z-10">
+                  <FaChalkboardTeacher className="text-white text-3xl mb-3" />
+                  <h3 className="text-white font-semibold text-lg">Faculty</h3>
+                  <p className="text-white/80 text-sm mt-1">Manage faculty members</p>
                 </div>
               </Link>
 

@@ -5,6 +5,7 @@ import AssignmentSubmissionToday from "./components/home/AssignmentSubmissionTod
 import MyAttendance from "./components/home/MyAttendance";
 import StudentAssignment from "./components/home/StudentAssignment";
 import { FaGraduationCap, FaStar, FaHeart } from "react-icons/fa";
+import AttendanceSubmissionStat from "./components/home/AttendanceSubmissionStat";
 
 export default function Home() {
   const { user, loading } = useAuth();
@@ -27,7 +28,7 @@ export default function Home() {
         <div className="bg-white rounded-3xl shadow-xl border border-gray-100 overflow-hidden text-center relative mt-10">
           {/* Top Banner */}
           <div className="bg-gradient-to-r from-green-600 to-emerald-600 h-32 w-full absolute top-0 left-0"></div>
-          
+
           <div className="px-6 pb-12 pt-16 relative">
             {/* Icon */}
             <div className="w-24 h-24 bg-white rounded-full mx-auto flex items-center justify-center shadow-lg border-4 border-white mb-6 relative z-10">
@@ -38,7 +39,7 @@ export default function Home() {
             <h1 className="text-3xl font-bold text-gray-800 mb-4">
               Congratulations, {user.name}! 🎉
             </h1>
-            
+
             <div className="flex justify-center gap-2 mb-6">
               <FaStar className="text-yellow-400 text-xl" />
               <FaStar className="text-yellow-400 text-xl" />
@@ -46,7 +47,9 @@ export default function Home() {
             </div>
 
             <p className="text-gray-600 text-lg leading-relaxed mb-6">
-              You have successfully graduated! We are incredibly proud of your hard work, dedication, and the journey you've completed with us at the Department of BBA.
+              You have successfully graduated! We are incredibly proud of your
+              hard work, dedication, and the journey you've completed with us at
+              the Department of BBA.
             </p>
 
             <div className="bg-gray-50 rounded-2xl p-6 border border-gray-200 mb-8 inline-block text-left w-full max-w-lg mx-auto">
@@ -54,10 +57,23 @@ export default function Home() {
                 Your Academic Profile
               </h3>
               <div className="space-y-2 text-sm text-gray-600">
-                <p><strong className="text-gray-800">Name:</strong> {user.name}</p>
-                <p><strong className="text-gray-800">College ID:</strong> {user.collegeId || "N/A"}</p>
-                <p><strong className="text-gray-800">Session:</strong> {user.session || "N/A"}</p>
-                <p><strong className="text-gray-800">Status:</strong> <span className="text-green-600 font-semibold uppercase">{user.semester}</span></p>
+                <p>
+                  <strong className="text-gray-800">Name:</strong> {user.name}
+                </p>
+                <p>
+                  <strong className="text-gray-800">College ID:</strong>{" "}
+                  {user.collegeId || "N/A"}
+                </p>
+                <p>
+                  <strong className="text-gray-800">Session:</strong>{" "}
+                  {user.session || "N/A"}
+                </p>
+                <p>
+                  <strong className="text-gray-800">Status:</strong>{" "}
+                  <span className="text-green-600 font-semibold uppercase">
+                    {user.semester}
+                  </span>
+                </p>
               </div>
             </div>
 
@@ -66,7 +82,9 @@ export default function Home() {
                 Wishing you the absolute best in your future endeavors!
                 <FaHeart className="text-red-400" />
               </p>
-              <p className="text-sm mt-4 font-semibold text-gray-400">- BBA Department, Adamjee Cantonment College</p>
+              <p className="text-sm mt-4 font-semibold text-gray-400">
+                - BBA Department, Adamjee Cantonment College
+              </p>
             </div>
           </div>
         </div>
@@ -77,9 +95,16 @@ export default function Home() {
   // Default view for active students
   return (
     <div className="container mx-auto px-4 py-8">
-      <MyAttendance/>
-      <StudentAssignment/>
-      <AssignmentSubmissionToday/>
+      <div className="mb-2">
+        <MyAttendance />
+      </div>
+      <StudentAssignment />
+      <AssignmentSubmissionToday />
+      {(user.role === "faculty" || user.role === "admin") && (
+        <div className="mt-6">
+          <AttendanceSubmissionStat />
+        </div>
+      )}
     </div>
   );
 }
