@@ -61,32 +61,31 @@ export async function GET(request) {
 
     // 5. Build email content for missed sessions
     let emailHtml = `
-      <div style="font-family: Arial, sans-serif; background-color: #f9fafb; padding: 20px 10px; margin: 0;">
+      <div style="font-family: Arial, sans-serif; background-color: #f9fafb; padding: 15px 5px; margin: 0;">
         <div style="max-width: 600px; width: 100%; margin: 0 auto; background-color: #ffffff; border: 1px solid #e5e7eb; border-radius: 8px; overflow: hidden; box-shadow: 0 1px 3px rgba(0,0,0,0.1);">
           
           <!-- Header -->
-          <div style="background-color: #dc2626; padding: 20px; text-align: center;">
-            <h2 style="color: #ffffff; margin: 0; font-size: 20px;">Missing Attendance Alert</h2>
+          <div style="background-color: #dc2626; padding: 15px; text-align: center;">
+            <h2 style="color: #ffffff; margin: 0; font-size: 18px;">Missing Attendance Alert</h2>
           </div>
 
           <!-- Body -->
-          <div style="padding: 20px;">
-            <p style="color: #374151; font-size: 14px; margin-top: 0; line-height: 1.5;">
+          <div style="padding: 15px;">
+            <p style="color: #374151; font-size: 13px; margin-top: 0; line-height: 1.4;">
               The following classes were scheduled for <b>${todayStr}</b> but attendance was <b>not submitted</b>:
             </p>
 
-            <!-- Responsive Table Wrapper (Allows scroll on tiny screens) -->
-            <div style="width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch;">
-              <table style="width: 100%; border-collapse: collapse; min-width: 400px;">
-                <thead>
-                  <tr style="background-color: #f3f4f6; text-align: left;">
-                    <th style="padding: 10px; border: 1px solid #e5e7eb; font-size: 12px; color: #6b7280; text-transform: uppercase;">Semester</th>
-                    <th style="padding: 10px; border: 1px solid #e5e7eb; font-size: 12px; color: #6b7280; text-transform: uppercase;">Major</th>
-                    <th style="padding: 10px; border: 1px solid #e5e7eb; font-size: 12px; color: #6b7280; text-transform: uppercase;">CR Name</th>
-                    <th style="padding: 10px; border: 1px solid #e5e7eb; font-size: 12px; color: #6b7280; text-transform: uppercase;">CR Phone</th>
-                  </tr>
-                </thead>
-                <tbody>
+            <!-- Fitted Table -->
+            <table style="width: 100%; border-collapse: collapse; table-layout: fixed;">
+              <thead>
+                <tr style="background-color: #f3f4f6; text-align: left;">
+                  <th style="padding: 6px 4px; border: 1px solid #e5e7eb; font-size: 10px; color: #6b7280; text-transform: uppercase; word-wrap: break-word;">Sem</th>
+                  <th style="padding: 6px 4px; border: 1px solid #e5e7eb; font-size: 10px; color: #6b7280; text-transform: uppercase; word-wrap: break-word;">Major</th>
+                  <th style="padding: 6px 4px; border: 1px solid #e5e7eb; font-size: 10px; color: #6b7280; text-transform: uppercase; word-wrap: break-word;">CR Name</th>
+                  <th style="padding: 6px 4px; border: 1px solid #e5e7eb; font-size: 10px; color: #6b7280; text-transform: uppercase; word-wrap: break-word;">Phone</th>
+                </tr>
+              </thead>
+              <tbody>
     `;
 
     // 6. Find the CR for each missed session
@@ -103,16 +102,20 @@ export async function GET(request) {
         cr = await User.findOne({ role: "cr", semester: session.semester });
       }
 
-      const crName = cr ? cr.name : "<i>No CR Found</i>";
-      const crPhone = cr && cr.phone ? cr.phone : "N/A";
-      const majorText = session.major ? session.major.toUpperCase() : "N/A";
+      const crName = cr ? cr.name : "No CR";
+      // Remove any spaces from the phone number to save space
+      const crPhone = cr && cr.phone ? cr.phone.replace(/\s+/g, "") : "N/A";
+      // Only show the first word of the major to save space (e.g., FINANCE instead of FINANCE & BANKING)
+      const majorText = session.major
+        ? session.major.split(" ")[0].toUpperCase()
+        : "N/A";
 
       emailHtml += `
                   <tr>
-                    <td style="padding: 10px; border: 1px solid #e5e7eb; font-size: 14px; color: #111827;"><b>${session.semester}</b></td>
-                    <td style="padding: 10px; border: 1px solid #e5e7eb; font-size: 14px; color: #111827;">${majorText}</td>
-                    <td style="padding: 10px; border: 1px solid #e5e7eb; font-size: 14px; color: #111827;">${crName}</td>
-                    <td style="padding: 10px; border: 1px solid #e5e7eb; font-size: 14px; color: #111827;">${crPhone}</td>
+                    <td style="padding: 6px 4px; border: 1px solid #e5e7eb; font-size: 11px; color: #111827; word-wrap: break-word;"><b>${session.semester}</b></td>
+                    <td style="padding: 6px 4px; border: 1px solid #e5e7eb; font-size: 11px; color: #111827; word-wrap: break-word;">${majorText}</td>
+                    <td style="padding: 6px 4px; border: 1px solid #e5e7eb; font-size: 11px; color: #111827; word-wrap: break-word;">${crName}</td>
+                    <td style="padding: 6px 4px; border: 1px solid #e5e7eb; font-size: 11px; color: #111827; word-wrap: break-word;">${crPhone}</td>
                   </tr>
       `;
     }
@@ -120,16 +123,15 @@ export async function GET(request) {
     emailHtml += `
                 </tbody>
               </table>
-            </div>
             
-            <p style="margin-top: 20px; color: #4b5563; font-size: 14px; line-height: 1.5;">
+            <p style="margin-top: 15px; color: #4b5563; font-size: 13px; line-height: 1.4;">
               Please contact the respective CRs and ask them to submit the attendance immediately.
             </p>
           </div>
           
           <!-- Footer -->
-          <div style="background-color: #f9fafb; padding: 15px; text-align: center; border-top: 1px solid #e5e7eb;">
-            <p style="color: #9ca3af; font-size: 12px; margin: 0;">
+          <div style="background-color: #f9fafb; padding: 10px; text-align: center; border-top: 1px solid #e5e7eb;">
+            <p style="color: #9ca3af; font-size: 11px; margin: 0;">
               This is an automated message from the BBA Attendance System.
             </p>
           </div>
