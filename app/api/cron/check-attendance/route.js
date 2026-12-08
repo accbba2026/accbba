@@ -27,7 +27,7 @@ export async function GET(request) {
 
     // ✅ Get today's date in Bangladesh Time (UTC+6) in YYYY-MM-DD format
     const now = new Date();
-    const bdTime = new Date(now.getTime() + 6 * 60 * 60 * 1000); 
+    const bdTime = new Date(now.getTime() + 6 * 60 * 60 * 1000);
     const todayStr = bdTime.toISOString().split("T")[0];
 
     // 2. Find all sessions for today
@@ -45,12 +45,12 @@ export async function GET(request) {
     }).select("sessionId");
 
     const submittedSessionIds = new Set(
-      attendances.map((a) => a.sessionId.toString())
+      attendances.map((a) => a.sessionId.toString()),
     );
 
     // 4. Identify missed sessions
     const missedSessions = sessions.filter(
-      (s) => !submittedSessionIds.has(s._id.toString())
+      (s) => !submittedSessionIds.has(s._id.toString()),
     );
 
     if (missedSessions.length === 0) {
@@ -61,25 +61,86 @@ export async function GET(request) {
 
     // 5. Build email content for missed sessions
     let emailHtml = `
-      <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; padding: 20px; border: 1px solid #e0e0e0; border-radius: 10px;">
-        <h2 style="color: #dc2626;">Missing Attendance Alert</h2>
-        <p>The following classes were scheduled for <b>${todayStr}</b> but attendance was <b>not submitted</b>:</p>
-        <table style="width: 100%; border-collapse: collapse; margin-top: 20px;">
-          <thead>
-            <tr style="background-color: #f3f4f6; text-align: left;">
-              <th style="padding: 8px; border: 1px solid #ddd;">Semester</th>
-              <th style="padding: 8px; border: 1px solid #ddd;">Major</th>
-              <th style="padding: 8px; border: 1px solid #ddd;">CR Name</th>
-              <th style="padding: 8px; border: 1px solid #ddd;">CR Phone</th>
-            </tr>
-          </thead>
-          <tbody>
+      <div style="font-family: Arial, sans-serif; background-color: #f9fafb; padding: 20px 10px; margin: 0;">
+        <div style="max-width: 600px; width: 100%; margin: 0 auto; background-color: #ffffff; border: 1px solid #e5e7eb; border-radius: 8px; overflow: hidden; box-shadow: 0 1px 3px rgba(0,0,0,0.1);">
+          
+          <!-- Header -->
+          <div style="background-color: #dc2626; padding: 20px; text-align: center;">
+            <h2 style="color: #ffffff; margin: 0; font-size: 20px;">Missing Attendance Alert</h2>
+          </div>
+
+          <!-- Body -->
+          <div style="padding: 20px;">
+            <p style="color: #374151; font-size: 14px; margin-top: 0; line-height: 1.5;">
+              The following classes were scheduled for <b>${todayStr}</b> but attendance was <b>not submitted</b>:
+            </p>
+
+            <!-- Responsive Table Wrapper (Allows scroll on tiny screens) -->
+            <div style="width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch;">
+              <table style="width: 100%; border-collapse: collapse; min-width: 400px;">
+                <thead>
+                  <tr style="background-color: #f3f4f6; text-align: left;">
+                    <th style="padding: 10px; border: 1px solid #e5e7eb; font-size: 12px; color: #6b7280; text-transform: uppercase;">Semester</th>
+                    <th style="padding: 10px; border: 1px solid #e5e7eb; font-size: 12px; color: #6b7280; text-transform: uppercase;">Major</th>
+                    <th style="padding: 10px; border: 1px solid #e5e7eb; font-size: 12px; color: #6b7280; text-transform: uppercase;">CR Name</th>
+                    <th style="padding: 10px; border: 1px solid #e5e7eb; font-size: 12px; color: #6b7280; text-transform: uppercase;">CR Phone</th>
+                  </tr>
+                </thead>
+                <tbody>
     `;
 
     // 6. Find the CR for each missed session
     for (const session of missedSessions) {
       const query = { role: "cr", semester: session.semester };
-      
+
+      if (session.major) {
+        query.major = session.major;
+      }
+
+      let cr = await User.findOne(query);
+
+      if (!cr && session.major) {
+        cr = await User.findOne({ role: "cr", semester: session.semester });
+      }
+
+      const crName = cr ? cr.name : "<i>No CR Found</i>";
+      const crPhone = cr && cr.phone ? cr.phone : "N/A";
+      const majorText = session.major ? session.major.toUpperCase() : "N/A";
+
+      emailHtml += `
+                  <tr>
+                    <td style="padding: 10px; border: 1px solid #e5e7eb; font-size: 14px; color: #111827;"><b>${session.semester}</b></td>
+                    <td style="padding: 10px; border: 1px solid #e5e7eb; font-size: 14px; color: #111827;">${majorText}</td>
+                    <td style="padding: 10px; border: 1px solid #e5e7eb; font-size: 14px; color: #111827;">${crName}</td>
+                    <td style="padding: 10px; border: 1px solid #e5e7eb; font-size: 14px; color: #111827;">${crPhone}</td>
+                  </tr>
+      `;
+    }
+
+    emailHtml += `
+                </tbody>
+              </table>
+            </div>
+            
+            <p style="margin-top: 20px; color: #4b5563; font-size: 14px; line-height: 1.5;">
+              Please contact the respective CRs and ask them to submit the attendance immediately.
+            </p>
+          </div>
+          
+          <!-- Footer -->
+          <div style="background-color: #f9fafb; padding: 15px; text-align: center; border-top: 1px solid #e5e7eb;">
+            <p style="color: #9ca3af; font-size: 12px; margin: 0;">
+              This is an automated message from the BBA Attendance System.
+            </p>
+          </div>
+        </div>
+      </div>
+    `;
+
+    // 6. Find the CR for each missed session
+    for (const session of missedSessions) {
+      const query = { role: "cr", semester: session.semester };
+
       // If it's a senior class, try to find the CR with that specific major.
       if (session.major) {
         query.major = session.major;
@@ -129,7 +190,7 @@ export async function GET(request) {
     console.error("Cron Job Error:", error);
     return NextResponse.json(
       { success: false, error: error.message },
-      { status: 500 }
+      { status: 500 },
     );
   }
 }
