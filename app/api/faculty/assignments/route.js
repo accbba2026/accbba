@@ -1,6 +1,7 @@
 // app/api/faculty/assignments/route.js
 import { connectToDatabase } from "@/app/lib/mongodb";
 import Assignment from "@/app/models/Assignment";
+import Course from "@/app/models/Course";
 import { NextResponse } from "next/server";
 import { getCurrentUser } from "@/app/lib/authUtils";
 
