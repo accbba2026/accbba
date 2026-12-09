@@ -1,6 +1,6 @@
 // app/faculty/assignments/page.jsx
 "use client";
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef, useCallback } from "react";
 import { useAuth } from "@/app/context/AuthContext";
 import {
   FiPlus,
@@ -8,7 +8,6 @@ import {
   FiTrash2,
   FiX,
   FiSave,
-  FiSearch,
   FiRefreshCw,
   FiFileText,
   FiDownload,
@@ -20,26 +19,42 @@ import {
 } from "react-icons/fi";
 import { FaChalkboardTeacher, FaFilePdf, FaUserCheck } from "react-icons/fa";
 import Link from "next/link";
+import toast from "react-hot-toast";
+
+// ---------- fetch with timeout ----------
+const fetchWithTimeout = async (url, options = {}, timeoutMs = 15000) => {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...options, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+};
 
 const FacultyAssignmentsPage = () => {
   const { user } = useAuth();
+
   const [assignments, setAssignments] = useState([]);
   const [courses, setCourses] = useState([]);
   const [students, setStudents] = useState([]);
   const [loading, setLoading] = useState(false);
+  const [assignmentsError, setAssignmentsError] = useState(null);
   const [uploading, setUploading] = useState(false);
   const [searchTerm, setSearchTerm] = useState("");
   const [selectedSemester, setSelectedSemester] = useState("all");
   const [selectedCourse, setSelectedCourse] = useState("all");
-  const [message, setMessage] = useState({ type: "", text: "" });
   const [selectedAssignment, setSelectedAssignment] = useState(null);
 
-  // Expanded assignments for viewing submissions
+  // Guard against double-fetch (React StrictMode) and overlapping refreshes
+  const fetchingRef = useRef(false);
+
+  // Expanded
   const [expandedAssignments, setExpandedAssignments] = useState({});
   const [assignmentSubmissions, setAssignmentSubmissions] = useState({});
   const [submissionsLoading, setSubmissionsLoading] = useState({});
 
-  // Submission Modal
+  // Submission modal
   const [showSubmissionModal, setShowSubmissionModal] = useState(false);
   const [submissionData, setSubmissionData] = useState({
     studentIds: [],
@@ -48,10 +63,11 @@ const FacultyAssignmentsPage = () => {
   });
   const [studentSuggestions, setStudentSuggestions] = useState([]);
 
-  // Add/Edit Modal
+  // Add/Edit modal
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [isEditing, setIsEditing] = useState(false);
   const [editingAssignment, setEditingAssignment] = useState(null);
+  const [pdfPreviewUrl, setPdfPreviewUrl] = useState(null);
   const [formData, setFormData] = useState({
     title: "",
     description: "",
@@ -67,118 +83,147 @@ const FacultyAssignmentsPage = () => {
 
   const semesters = ["1st", "2nd", "3rd", "4th", "5th", "6th", "7th", "8th"];
 
-  // Helper function to show error messages
   const showError = (error) => {
     console.error("Error:", error);
-    setMessage({
-      type: "error",
-      text: error.message || "An unexpected error occurred",
-    });
+    toast.error(error?.message || "An unexpected error occurred");
   };
 
-  // Fetch students for selected semester
-  const fetchStudents = async (semester) => {
+  // ---------- students ----------
+  const fetchStudents = useCallback(async (semester) => {
     if (!semester || semester === "all") return;
-
     try {
-      const response = await fetch(
-        `/api/faculty/get-students?semester=${semester}`,
+      const res = await fetchWithTimeout(
+        `/api/faculty/get-students?semester=${encodeURIComponent(semester)}`,
+        { cache: "no-store" },
+        15000,
       );
-      if (!response.ok) throw new Error("Failed to fetch students");
-      const data = await response.json();
-      if (data.success) {
-        console.log(
-          `Loaded ${data.data.length} students for ${semester} semester`,
-        );
-        setStudents(data.data);
-      }
-    } catch (error) {
-      console.error("Error fetching students:", error);
-      setMessage({ type: "error", text: "Failed to load students" });
+      if (!res.ok) throw new Error("Failed to fetch students");
+      const data = await res.json();
+      if (data.success) setStudents(data.data || []);
+    } catch (err) {
+      console.error("Error fetching students:", err);
+      toast.error("Failed to load students");
     }
-  };
+  }, []);
 
-  // Fetch submissions for an assignment
+  // ---------- submissions ----------
   const fetchSubmissionsForAssignment = async (assignmentId) => {
     setSubmissionsLoading((prev) => ({ ...prev, [assignmentId]: true }));
     try {
-      const response = await fetch(
+      const res = await fetchWithTimeout(
         `/api/faculty/assignments/submissions?assignmentId=${assignmentId}`,
+        { cache: "no-store" },
+        15000,
       );
-      if (!response.ok) throw new Error("Failed to fetch submissions");
-
-      const data = await response.json();
+      if (!res.ok) throw new Error("Failed to fetch submissions");
+      const data = await res.json();
       if (data.success) {
         setAssignmentSubmissions((prev) => ({
           ...prev,
-          [assignmentId]: data.data,
+          [assignmentId]: data.data || [],
         }));
       }
-    } catch (error) {
-      console.error("Error fetching submissions:", error);
+    } catch (err) {
+      console.error("Error fetching submissions:", err);
+      toast.error("Could not load submissions");
     } finally {
       setSubmissionsLoading((prev) => ({ ...prev, [assignmentId]: false }));
     }
   };
 
-  // Toggle assignment expansion
   const toggleAssignment = async (assignmentId) => {
     const isExpanded = expandedAssignments[assignmentId];
     setExpandedAssignments((prev) => ({
       ...prev,
       [assignmentId]: !isExpanded,
     }));
-
     if (!isExpanded && !assignmentSubmissions[assignmentId]) {
       await fetchSubmissionsForAssignment(assignmentId);
     }
   };
 
-  // Fetch data
-  const fetchData = async () => {
-    setLoading(true);
-    try {
-      const [coursesRes, assignmentsRes] = await Promise.all([
-        fetch("/api/faculty/courses"),
-        fetch("/api/faculty/assignments"),
-      ]);
+  // ---------- fetch data (assignments + courses) ----------
+  const fetchData = useCallback(
+    async ({ silent = false, isRetry = false } = {}) => {
+      if (fetchingRef.current) return;
+      fetchingRef.current = true;
 
-      if (!coursesRes.ok) throw new Error("Failed to fetch courses");
-      if (!assignmentsRes.ok) throw new Error("Failed to fetch assignments");
+      if (!silent) setLoading(true);
+      setAssignmentsError(null);
 
-      const coursesData = await coursesRes.json();
-      const assignmentsData = await assignmentsRes.json();
+      try {
+        let coursesRes, assignmentsRes;
+        try {
+          [coursesRes, assignmentsRes] = await Promise.all([
+            fetchWithTimeout("/api/faculty/courses", { cache: "no-store" }, 15000),
+            fetchWithTimeout(
+              "/api/faculty/assignments",
+              { cache: "no-store" },
+              15000,
+            ),
+          ]);
+        } catch (err) {
+          if (!isRetry) {
+            fetchingRef.current = false;
+            return fetchData({ silent, isRetry: true });
+          }
+          throw new Error(
+            err.name === "AbortError"
+              ? "Request timed out. Please check your connection."
+              : err.message || "Network error",
+          );
+        }
 
-      if (coursesData.success) setCourses(coursesData.data);
-      if (assignmentsData.success) setAssignments(assignmentsData.data);
-    } catch (error) {
-      showError(error);
-    } finally {
-      setLoading(false);
-    }
-  };
+        if (!coursesRes.ok) {
+          const e = await coursesRes.json().catch(() => ({}));
+          throw new Error(e.message || `Courses: server error (${coursesRes.status})`);
+        }
+        if (!assignmentsRes.ok) {
+          const e = await assignmentsRes.json().catch(() => ({}));
+          throw new Error(
+            e.message || `Assignments: server error (${assignmentsRes.status})`,
+          );
+        }
+
+        const coursesData = await coursesRes.json();
+        const assignmentsData = await assignmentsRes.json();
+
+        if (coursesData.success) setCourses(coursesData.data || []);
+        if (!assignmentsData.success) {
+          throw new Error(
+            assignmentsData.message || "Failed to load assignments",
+          );
+        }
+        setAssignments(assignmentsData.data || []);
+      } catch (err) {
+        setAssignmentsError(err.message || "Failed to load data");
+        if (!silent) toast.error(err.message || "Failed to load data");
+      } finally {
+        fetchingRef.current = false;
+        setLoading(false);
+      }
+    },
+    [],
+  );
 
   useEffect(() => {
-    //eslint-disable-next-line
     fetchData();
-    //eslint-disable-next-line
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Fetch students when semester filter changes
   useEffect(() => {
-    if (selectedSemester !== "all") {
-      //eslint-disable-next-line
-      fetchStudents(selectedSemester);
-    } else {
-      setStudents([]);
-    }
+    if (selectedSemester !== "all") fetchStudents(selectedSemester);
+    else setStudents([]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedSemester]);
 
-  // Filter assignments
+  // ---------- filters ----------
   const filteredAssignments = assignments.filter((assignment) => {
-    const matchesSearch =
-      assignment.title.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      assignment.courseName?.toLowerCase().includes(searchTerm.toLowerCase());
+    const title = (assignment.title || "").toLowerCase();
+    const courseName =
+      (assignment.course?.courseName || assignment.courseName || "").toLowerCase();
+    const q = searchTerm.toLowerCase();
+    const matchesSearch = title.includes(q) || courseName.includes(q);
     const matchesSemester =
       selectedSemester === "all" || assignment.semester === selectedSemester;
     const matchesCourse =
@@ -186,47 +231,71 @@ const FacultyAssignmentsPage = () => {
     return matchesSearch && matchesSemester && matchesCourse;
   });
 
+  // ---------- form helpers ----------
   const handleInputChange = (e) => {
     const { name, value } = e.target;
-    setFormData({ ...formData, [name]: value });
+    setFormData((p) => ({ ...p, [name]: value }));
+  };
+
+  const validateFile = (file) => {
+    if (!file) return { valid: false, message: "No file selected" };
+    const maxSize = 10 * 1024 * 1024;
+    if (file.size > maxSize) {
+      return {
+        valid: false,
+        message: `File too large! Max 10MB. Yours is ${(file.size / (1024 * 1024)).toFixed(2)}MB`,
+      };
+    }
+    if (file.type !== "application/pdf") {
+      return { valid: false, message: "Only PDF files are allowed!" };
+    }
+    return { valid: true };
   };
 
   const handleFileChange = (e) => {
     const file = e.target.files[0];
-    const validation = validateFile(file);
-    if (!validation.valid) {
-      setMessage({ type: "error", text: validation.message });
+    if (!file) return;
+    const v = validateFile(file);
+    if (!v.valid) {
+      toast.error(v.message);
       e.target.value = "";
       return;
     }
-    setFormData({ ...formData, pdfFile: file });
-    setMessage({ type: "", text: "" });
+    if (pdfPreviewUrl) URL.revokeObjectURL(pdfPreviewUrl);
+    setPdfPreviewUrl(URL.createObjectURL(file));
+    setFormData((p) => ({ ...p, pdfFile: file }));
+    toast.success(`Selected: ${file.name}`);
   };
 
-  // Add resource field
-  const addResource = () => {
-    setFormData({
-      ...formData,
-      resources: [...formData.resources, { title: "", url: "" }],
+  const clearSelectedPdf = () => {
+    if (pdfPreviewUrl) URL.revokeObjectURL(pdfPreviewUrl);
+    setPdfPreviewUrl(null);
+    setFormData((p) => ({ ...p, pdfFile: null }));
+  };
+
+  const addResource = () =>
+    setFormData((p) => ({
+      ...p,
+      resources: [...p.resources, { title: "", url: "" }],
+    }));
+
+  const removeResource = (index) =>
+    setFormData((p) => ({
+      ...p,
+      resources: p.resources.filter((_, i) => i !== index),
+    }));
+
+  const updateResource = (index, field, value) =>
+    setFormData((p) => {
+      const next = [...p.resources];
+      next[index] = { ...next[index], [field]: value };
+      return { ...p, resources: next };
     });
-  };
-
-  // Remove resource field
-  const removeResource = (index) => {
-    const newResources = formData.resources.filter((_, i) => i !== index);
-    setFormData({ ...formData, resources: newResources });
-  };
-
-  // Update resource field
-  const updateResource = (index, field, value) => {
-    const newResources = [...formData.resources];
-    newResources[index][field] = value;
-    setFormData({ ...formData, resources: newResources });
-  };
 
   const openAddModal = () => {
     setIsEditing(false);
     setEditingAssignment(null);
+    clearSelectedPdf();
     setFormData({
       title: "",
       description: "",
@@ -245,12 +314,13 @@ const FacultyAssignmentsPage = () => {
   const openEditModal = (assignment) => {
     setIsEditing(true);
     setEditingAssignment(assignment);
+    clearSelectedPdf();
     setFormData({
-      title: assignment.title,
-      description: assignment.description,
+      title: assignment.title || "",
+      description: assignment.description || "",
       chapter: assignment.chapter || "",
-      semester: assignment.semester,
-      course: assignment.course?._id || assignment.course,
+      semester: assignment.semester || "1st",
+      course: assignment.course?._id || assignment.course || "",
       submissionDate: assignment.submissionDate?.split("T")[0] || "",
       dueDate: assignment.dueDate?.split("T")[0] || "",
       instructions: assignment.instructions || "",
@@ -262,36 +332,27 @@ const FacultyAssignmentsPage = () => {
     setIsModalOpen(true);
   };
 
-  // Replace your existing openSubmissionModal function with this
+  // ---------- submission modal ----------
   const openSubmissionModal = async (assignment) => {
     setSelectedAssignment(assignment);
-
-    // Ensure students are loaded for this assignment's semester
     if (selectedSemester !== assignment.semester) {
       setSelectedSemester(assignment.semester);
       await fetchStudents(assignment.semester);
     } else if (students.length === 0) {
       await fetchStudents(assignment.semester);
     }
-
     await fetchSubmissionsForAssignment(assignment._id);
 
-    // Get current date in GMT+6 (Bangladesh Time)
     const getCurrentBangladeshTime = () => {
       const now = new Date();
-      // Get UTC time
-      const utcTime = now.getTime() + now.getTimezoneOffset() * 60000;
-      // Add 6 hours for GMT+6
-      const bangladeshTime = new Date(utcTime + 6 * 3600000);
-
-      // Format to YYYY-MM-DDThh:mm for datetime-local input
-      const year = bangladeshTime.getFullYear();
-      const month = String(bangladeshTime.getMonth() + 1).padStart(2, "0");
-      const day = String(bangladeshTime.getDate()).padStart(2, "0");
-      const hours = String(bangladeshTime.getHours()).padStart(2, "0");
-      const minutes = String(bangladeshTime.getMinutes()).padStart(2, "0");
-
-      return `${year}-${month}-${day}T${hours}:${minutes}`;
+      const utc = now.getTime() + now.getTimezoneOffset() * 60000;
+      const bd = new Date(utc + 6 * 3600000);
+      const y = bd.getFullYear();
+      const m = String(bd.getMonth() + 1).padStart(2, "0");
+      const d = String(bd.getDate()).padStart(2, "0");
+      const h = String(bd.getHours()).padStart(2, "0");
+      const mn = String(bd.getMinutes()).padStart(2, "0");
+      return `${y}-${m}-${d}T${h}:${mn}`;
     };
 
     setSubmissionData({
@@ -302,11 +363,9 @@ const FacultyAssignmentsPage = () => {
     setShowSubmissionModal(true);
   };
 
-  // Search students by college ID or name
   const handleStudentInputChange = (e) => {
     const value = e.target.value;
-    setSubmissionData({ ...submissionData, studentInput: value });
-
+    setSubmissionData((p) => ({ ...p, studentInput: value }));
     if (value.length > 1) {
       const filtered = students.filter(
         (s) =>
@@ -320,184 +379,121 @@ const FacultyAssignmentsPage = () => {
     }
   };
 
-  // Add student to submission list
   const addStudent = (student) => {
-    if (!submissionData.studentIds.includes(student._id)) {
-      setSubmissionData({
-        ...submissionData,
-        studentIds: [...submissionData.studentIds, student._id],
-        studentInput: "",
-      });
-    }
+    setSubmissionData((p) =>
+      p.studentIds.includes(student._id)
+        ? { ...p, studentInput: "" }
+        : {
+            ...p,
+            studentIds: [...p.studentIds, student._id],
+            studentInput: "",
+          },
+    );
     setStudentSuggestions([]);
   };
 
-  // Add multiple students by college IDs (comma separated)
   const addMultipleStudents = (collegeIdsString) => {
-    const ids = collegeIdsString
-      .split(/[,\s\n]+/)
-      .filter((id) => id.trim().length > 0);
+    const ids = collegeIdsString.split(/[,\s\n]+/).filter(Boolean);
+    if (ids.length === 0) return;
 
-    console.log("Parsed college IDs:", ids);
-    console.log("Available students:", students.length);
-
-    const newStudentIds = [...submissionData.studentIds];
-    const notFoundIds = [];
-
-    ids.forEach((collegeId) => {
+    const newIds = [...submissionData.studentIds];
+    const notFound = [];
+    ids.forEach((cid) => {
       const student = students.find(
-        (s) =>
-          s.collegeId &&
-          s.collegeId.toString().trim() === collegeId.toString().trim(),
+        (s) => s.collegeId?.toString().trim() === cid.toString().trim(),
       );
-
-      if (student && !newStudentIds.includes(student._id)) {
-        console.log("Found student:", student.name, student.collegeId);
-        newStudentIds.push(student._id);
-      } else if (!student) {
-        notFoundIds.push(collegeId);
-      }
+      if (student && !newIds.includes(student._id)) newIds.push(student._id);
+      else if (!student) notFound.push(cid);
     });
 
-    if (notFoundIds.length > 0) {
-      setMessage({
-        type: "error",
-        text: `Student(s) not found with college ID: ${notFoundIds.join(", ")}`,
-      });
-      setTimeout(() => setMessage({ type: "", text: "" }), 3000);
+    if (notFound.length) {
+      toast.error(`Not found: ${notFound.join(", ")}`);
     }
+    const added = newIds.length - submissionData.studentIds.length;
+    if (added > 0) toast.success(`Added ${added} student(s)`);
 
-    setSubmissionData({
-      ...submissionData,
-      studentIds: newStudentIds,
-      studentInput: "",
-    });
+    setSubmissionData((p) => ({ ...p, studentIds: newIds, studentInput: "" }));
     setStudentSuggestions([]);
   };
 
-  // Remove student from submission list
   const removeStudent = (studentId) => {
-    setSubmissionData({
-      ...submissionData,
-      studentIds: submissionData.studentIds.filter((id) => id !== studentId),
-    });
+    setSubmissionData((p) => ({
+      ...p,
+      studentIds: p.studentIds.filter((id) => id !== studentId),
+    }));
   };
 
-  // Submit assignment for selected students
   const handleSubmitAssignment = async (e) => {
     e.preventDefault();
     if (submissionData.studentIds.length === 0) {
-      setMessage({ type: "error", text: "Please select at least one student" });
+      toast.error("Please select at least one student");
       return;
     }
-
     if (!submissionData.submissionDate) {
-      setMessage({ type: "error", text: "Please select submission date" });
+      toast.error("Please select submission date");
       return;
     }
-
     setUploading(true);
+    const tid = toast.loading("Submitting...");
     try {
-      const response = await fetch("/api/faculty/assignments/bulk-submit", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          assignmentId: selectedAssignment._id,
-          studentIds: submissionData.studentIds,
-          submissionDate: submissionData.submissionDate,
-        }),
+      const res = await fetchWithTimeout(
+        "/api/faculty/assignments/bulk-submit",
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            assignmentId: selectedAssignment._id,
+            studentIds: submissionData.studentIds,
+            submissionDate: submissionData.submissionDate,
+          }),
+        },
+        20000,
+      );
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        throw new Error(data.message || "Submission failed");
+      }
+      toast.success(
+        `Submitted for ${data.submittedCount ?? submissionData.studentIds.length} student(s)`,
+        { id: tid },
+      );
+      setShowSubmissionModal(false);
+      setSubmissionData({
+        studentIds: [],
+        studentInput: "",
+        submissionDate: "",
       });
-
-      if (!response.ok) {
-        const errorData = await response.json();
-        throw new Error(errorData.message || "Submission failed");
-      }
-
-      const data = await response.json();
-
-      if (data.success) {
-        setMessage({
-          type: "success",
-          text: `Assignment submitted successfully for ${data.submittedCount} student(s)!`,
-        });
-        setShowSubmissionModal(false);
-        setSubmissionData({
-          studentIds: [],
-          studentInput: "",
-          submissionDate: "",
-        });
-        // Refresh submissions for this assignment
-        await fetchSubmissionsForAssignment(selectedAssignment._id);
-        // Refresh assignments to update totalSubmissions count
-        fetchData();
-
-        setTimeout(() => setMessage({ type: "", text: "" }), 3000);
-      } else {
-        throw new Error(data.message);
-      }
-    } catch (error) {
-      showError(error);
-      setTimeout(() => setMessage({ type: "", text: "" }), 3000);
+      await fetchSubmissionsForAssignment(selectedAssignment._id);
+      fetchData({ silent: true });
+    } catch (err) {
+      toast.error(err.message || "Submission failed", { id: tid });
     } finally {
       setUploading(false);
     }
   };
 
-  // Validate file before upload
-  const validateFile = (file) => {
-    if (!file) return { valid: false, message: "No file selected" };
-
-    const maxSize = 10 * 1024 * 1024; // 10MB
-    if (file.size > maxSize) {
-      return {
-        valid: false,
-        message: `File too large! Maximum size is 10MB. Your file is ${(file.size / (1024 * 1024)).toFixed(2)}MB`,
-      };
-    }
-
-    if (file.type !== "application/pdf") {
-      return { valid: false, message: "Only PDF files are allowed!" };
-    }
-
-    return { valid: true };
-  };
-
-  // Upload file to Cloudinary with retry logic
+  // ---------- upload to cloudinary ----------
   const uploadFileToCloudinary = async (file, retries = 3) => {
     for (let i = 0; i < retries; i++) {
       try {
-        const formDataUpload = new FormData();
-        formDataUpload.append("file", file);
-        formDataUpload.append("upload_preset", "bba_assignments");
+        const fd = new FormData();
+        fd.append("file", file);
+        fd.append("upload_preset", "bba_assignments");
 
         const controller = new AbortController();
-        const timeoutId = setTimeout(() => controller.abort(), 60000);
-
-        const response = await fetch(
+        const t = setTimeout(() => controller.abort(), 60000);
+        const res = await fetch(
           `https://api.cloudinary.com/v1_1/dgbfi39pm/upload`,
-          {
-            method: "POST",
-            body: formDataUpload,
-            signal: controller.signal,
-          },
+          { method: "POST", body: fd, signal: controller.signal },
         );
+        clearTimeout(t);
 
-        clearTimeout(timeoutId);
-
-        if (!response.ok) {
-          const errorData = await response.json();
-          throw new Error(
-            errorData.error?.message ||
-              `Upload failed with status ${response.status}`,
-          );
+        if (!res.ok) {
+          const e = await res.json().catch(() => ({}));
+          throw new Error(e.error?.message || `Upload failed (${res.status})`);
         }
-
-        const data = await response.json();
-
-        if (!data.secure_url) {
-          throw new Error("No URL returned from Cloudinary");
-        }
-
+        const data = await res.json();
+        if (!data.secure_url) throw new Error("No URL returned from Cloudinary");
         return {
           success: true,
           url: data.secure_url,
@@ -505,30 +501,25 @@ const FacultyAssignmentsPage = () => {
           fileName: file.name,
           fileSize: file.size,
         };
-      } catch (error) {
-        console.error(`Upload attempt ${i + 1} failed:`, error);
-
+      } catch (err) {
+        console.error(`Upload attempt ${i + 1} failed:`, err);
         if (i === retries - 1) {
           return {
             success: false,
-            message:
-              error.message || "Failed to upload file after multiple attempts",
+            message: err.message || "Failed to upload file after retries",
           };
         }
-
-        await new Promise((resolve) =>
-          setTimeout(resolve, 1000 * Math.pow(2, i)),
-        );
+        await new Promise((r) => setTimeout(r, 1000 * Math.pow(2, i)));
       }
     }
     return { success: false, message: "Upload failed" };
   };
 
+  // ---------- create / update ----------
   const handleSubmit = async (e) => {
     e.preventDefault();
     setUploading(true);
-    setMessage({ type: "", text: "" });
-
+    const tid = toast.loading(isEditing ? "Updating..." : "Creating...");
     try {
       if (!formData.title) throw new Error("Title is required");
       if (!formData.description) throw new Error("Description is required");
@@ -536,15 +527,13 @@ const FacultyAssignmentsPage = () => {
 
       let pdfData = null;
       if (formData.pdfFile) {
-        const uploadResult = await uploadFileToCloudinary(formData.pdfFile);
-        if (!uploadResult.success) {
-          throw new Error(uploadResult.message);
-        }
+        const up = await uploadFileToCloudinary(formData.pdfFile);
+        if (!up.success) throw new Error(up.message);
         pdfData = {
-          pdfUrl: uploadResult.url,
-          pdfPublicId: uploadResult.publicId,
-          pdfFileName: uploadResult.fileName,
-          pdfFileSize: uploadResult.fileSize,
+          pdfUrl: up.url,
+          pdfPublicId: up.publicId,
+          pdfFileName: up.fileName,
+          pdfFileSize: up.fileSize,
         };
       } else if (!isEditing) {
         throw new Error("Please upload a PDF file");
@@ -564,41 +553,37 @@ const FacultyAssignmentsPage = () => {
         dueDate: formData.dueDate,
         instructions: formData.instructions,
         resources: formData.resources.filter((r) => r.title || r.url),
-        teacher: user?.id,
+        teacher: user?.id || user?._id,
         ...pdfData,
       };
 
-      const response = await fetch(url, {
-        method,
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(
-          isEditing ? { id: editingAssignment._id, ...body } : body,
-        ),
-      });
-
-      if (!response.ok) {
-        const errorData = await response.json();
-        throw new Error(errorData.message || "Request failed");
+      const res = await fetchWithTimeout(
+        url,
+        {
+          method,
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(
+            isEditing ? { id: editingAssignment._id, ...body } : body,
+          ),
+        },
+        30000,
+      );
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        throw new Error(data.message || "Request failed");
       }
 
-      const data = await response.json();
-
-      if (data.success) {
-        setMessage({
-          type: "success",
-          text: isEditing
-            ? "Assignment updated successfully!"
-            : "Assignment created successfully!",
-        });
-        setIsModalOpen(false);
-        fetchData();
-        setTimeout(() => setMessage({ type: "", text: "" }), 3000);
-      } else {
-        throw new Error(data.message || "Operation failed");
-      }
-    } catch (error) {
-      showError(error);
-      setTimeout(() => setMessage({ type: "", text: "" }), 3000);
+      toast.success(
+        isEditing
+          ? "Assignment updated successfully!"
+          : "Assignment created successfully!",
+        { id: tid },
+      );
+      setIsModalOpen(false);
+      clearSelectedPdf();
+      fetchData({ silent: true });
+    } catch (err) {
+      toast.error(err.message || "Request failed", { id: tid });
     } finally {
       setUploading(false);
     }
@@ -613,31 +598,61 @@ const FacultyAssignmentsPage = () => {
       return;
 
     setLoading(true);
+    const tid = toast.loading("Deleting...");
     try {
-      const response = await fetch("/api/faculty/assignments/delete", {
-        method: "DELETE",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ id }),
-      });
-
-      const data = await response.json();
-      if (data.success) {
-        setMessage({
-          type: "success",
-          text: "Assignment deleted successfully!",
-        });
-        fetchData();
-        setTimeout(() => setMessage({ type: "", text: "" }), 3000);
-      } else {
-        throw new Error(data.message);
+      const res = await fetchWithTimeout(
+        "/api/faculty/assignments/delete",
+        {
+          method: "DELETE",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ id }),
+        },
+        20000,
+      );
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        throw new Error(data.message || "Delete failed");
       }
-    } catch (error) {
-      showError(error);
+      toast.success("Assignment deleted successfully!", { id: tid });
+      fetchData({ silent: true });
+    } catch (err) {
+      toast.error(err.message || "Delete failed", { id: tid });
     } finally {
       setLoading(false);
     }
   };
 
+  const handleDeleteSubmission = async (submissionId, assignmentId) => {
+    if (
+      !confirm(
+        "⚠️ Are you sure you want to delete this submission? This action cannot be undone!",
+      )
+    )
+      return;
+
+    setSubmissionsLoading((prev) => ({ ...prev, [assignmentId]: true }));
+    const tid = toast.loading("Deleting submission...");
+    try {
+      const res = await fetchWithTimeout(
+        `/api/faculty/assignments/submissions/delete?id=${submissionId}`,
+        { method: "DELETE" },
+        15000,
+      );
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        throw new Error(data.message || "Delete failed");
+      }
+      toast.success("Submission deleted!", { id: tid });
+      await fetchSubmissionsForAssignment(assignmentId);
+      fetchData({ silent: true });
+    } catch (err) {
+      toast.error(err.message || "Delete failed", { id: tid });
+    } finally {
+      setSubmissionsLoading((prev) => ({ ...prev, [assignmentId]: false }));
+    }
+  };
+
+  // ---------- formatters ----------
   const formatDateShort = (date) => {
     if (!date) return "N/A";
     return new Date(date).toLocaleDateString("en-GB", {
@@ -647,68 +662,18 @@ const FacultyAssignmentsPage = () => {
     });
   };
 
-  const getSubmissionStatus = (submissionDate, dueDate) => {
-    if (!submissionDate) return { text: "No Date", color: "gray" };
-
-    const subDate = new Date(submissionDate);
-    subDate.setHours(0, 0, 0, 0);
-
-    const due = new Date(dueDate);
-    due.setHours(0, 0, 0, 0);
-
-    if (subDate <= due) {
-      return { text: "On Time", color: "green" };
-    } else {
-      return { text: "Late", color: "red" };
-    }
+  const getSubmissionStatus = (submittedAt, dueDate) => {
+    if (!submittedAt) return { text: "No Date", color: "gray" };
+    const sd = new Date(submittedAt);
+    sd.setHours(0, 0, 0, 0);
+    const dd = new Date(dueDate);
+    dd.setHours(0, 0, 0, 0);
+    return sd <= dd
+      ? { text: "On Time", color: "green" }
+      : { text: "Late", color: "red" };
   };
 
-  // Delete a single submission
-  const handleDeleteSubmission = async (submissionId, assignmentId) => {
-    if (
-      !confirm(
-        "⚠️ Are you sure you want to delete this submission? This action cannot be undone!",
-      )
-    ) {
-      return;
-    }
-
-    setSubmissionsLoading((prev) => ({ ...prev, [assignmentId]: true }));
-
-    try {
-      const response = await fetch(
-        `/api/faculty/assignments/submissions/delete?id=${submissionId}`,
-        {
-          method: "DELETE",
-        },
-      );
-
-      const data = await response.json();
-
-      if (data.success) {
-        setMessage({
-          type: "success",
-          text: "Submission deleted successfully!",
-        });
-
-        // Refresh submissions for this assignment
-        await fetchSubmissionsForAssignment(assignmentId);
-
-        // Refresh assignments to update totalSubmissions count
-        fetchData();
-
-        setTimeout(() => setMessage({ type: "", text: "" }), 3000);
-      } else {
-        throw new Error(data.message);
-      }
-    } catch (error) {
-      showError(error);
-      setTimeout(() => setMessage({ type: "", text: "" }), 3000);
-    } finally {
-      setSubmissionsLoading((prev) => ({ ...prev, [assignmentId]: false }));
-    }
-  };
-
+  // ---------- render ----------
   return (
     <div className="min-h-screen bg-gray-50 py-8">
       <div className="container mx-auto px-4 max-w-7xl">
@@ -728,7 +693,7 @@ const FacultyAssignmentsPage = () => {
             </div>
             <div className="flex flex-wrap gap-2">
               <Link
-                href={"/faculty/assignments/report"}
+                href="/faculty/assignments/report"
                 className="flex items-center gap-2 px-4 py-2 bg-green-600 text-white rounded-lg cursor-pointer hover:bg-green-700 transition"
               >
                 <FiFileText /> Show Report
@@ -742,22 +707,6 @@ const FacultyAssignmentsPage = () => {
             </div>
           </div>
         </div>
-
-        {/* Message Display */}
-        {message.text && (
-          <div
-            className={`mb-6 p-4 rounded-lg flex items-center gap-2 ${
-              message.type === "success"
-                ? "bg-green-50 text-green-800 border border-green-200"
-                : "bg-red-50 text-red-800 border border-red-200"
-            }`}
-          >
-            {message.type === "error" && (
-              <FiAlertCircle className="text-red-600" />
-            )}
-            {message.text}
-          </div>
-        )}
 
         {/* Filters */}
         <div className="bg-white rounded-lg shadow-sm border border-gray-200 p-4 mb-6">
@@ -810,7 +759,7 @@ const FacultyAssignmentsPage = () => {
             </div>
             <div className="flex items-end">
               <button
-                onClick={fetchData}
+                onClick={() => fetchData()}
                 disabled={loading}
                 className="w-full px-3 py-2 bg-gray-100 text-gray-700 rounded-lg hover:bg-gray-200 transition flex items-center justify-center gap-2"
               >
@@ -821,14 +770,42 @@ const FacultyAssignmentsPage = () => {
           </div>
         </div>
 
+        {/* Error / Reload */}
+        {assignmentsError && (
+          <div className="mb-6 p-4 rounded-lg bg-red-50 border border-red-200 flex flex-col sm:flex-row items-start sm:items-center gap-3">
+            <FiAlertCircle className="text-red-600 flex-shrink-0" size={20} />
+            <p className="text-sm text-red-800 flex-1 break-words">
+              {assignmentsError}
+            </p>
+            <button
+              onClick={() => fetchData()}
+              className="flex items-center gap-2 px-3 py-1.5 bg-red-600 text-white rounded-lg hover:bg-red-700 text-sm"
+            >
+              <FiRefreshCw size={14} /> Reload
+            </button>
+          </div>
+        )}
+
         {/* Assignments List */}
         <div className="space-y-4">
           {filteredAssignments.length === 0 ? (
             <div className="text-center py-12 bg-white rounded-lg border border-gray-200">
               <FiFileText className="text-5xl text-gray-300 mx-auto mb-3" />
               <p className="text-gray-500">
-                {loading ? "Loading..." : "No assignments found"}
+                {loading
+                  ? "Loading..."
+                  : assignmentsError
+                    ? "Could not load assignments"
+                    : "No assignments found"}
               </p>
+              {assignmentsError && (
+                <button
+                  onClick={() => fetchData()}
+                  className="mt-3 px-3 py-1.5 bg-purple-600 text-white text-sm rounded-lg hover:bg-purple-700 transition inline-flex items-center gap-1"
+                >
+                  <FiRefreshCw size={12} /> Try Again
+                </button>
+              )}
             </div>
           ) : (
             filteredAssignments.map((assignment) => {
@@ -880,6 +857,7 @@ const FacultyAssignmentsPage = () => {
                         </button>
                         <button
                           onClick={() =>
+                            assignment.pdfUrl &&
                             window.open(assignment.pdfUrl, "_blank")
                           }
                           className="p-2 text-green-600 hover:bg-green-50 rounded-lg transition"
@@ -916,7 +894,6 @@ const FacultyAssignmentsPage = () => {
                     </div>
                   </div>
 
-                  {/* Submissions List - Collapsible */}
                   {isExpanded && (
                     <div className="border-t border-gray-100 bg-gray-50">
                       <div className="p-4">
@@ -1054,7 +1031,6 @@ const FacultyAssignmentsPage = () => {
                 onSubmit={handleSubmitAssignment}
                 className="p-4 sm:p-6 space-y-4"
               >
-                {/* Submission Date */}
                 <div>
                   <label className="block text-gray-700 mb-2 font-medium text-sm sm:text-base">
                     Submission Date <span className="text-red-500">*</span>
@@ -1063,10 +1039,10 @@ const FacultyAssignmentsPage = () => {
                     type="datetime-local"
                     value={submissionData.submissionDate}
                     onChange={(e) =>
-                      setSubmissionData({
-                        ...submissionData,
+                      setSubmissionData((p) => ({
+                        ...p,
                         submissionDate: e.target.value,
-                      })
+                      }))
                     }
                     required
                     className="w-full text-gray-600 px-3 sm:px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-purple-500 text-sm"
@@ -1076,7 +1052,6 @@ const FacultyAssignmentsPage = () => {
                   </p>
                 </div>
 
-                {/* Add by College ID */}
                 <div>
                   <label className="block text-gray-700 mb-2 font-medium text-sm sm:text-base">
                     Add by College ID (comma separated)
@@ -1118,7 +1093,6 @@ const FacultyAssignmentsPage = () => {
                   </p>
                 </div>
 
-                {/* Search and Add Student */}
                 <div>
                   <label className="block text-gray-700 mb-2 font-medium text-sm sm:text-base">
                     Search and Add Student
@@ -1156,15 +1130,13 @@ const FacultyAssignmentsPage = () => {
                   </p>
                 </div>
 
-                {/* Students Count */}
                 <div className="bg-blue-50 rounded-lg p-3">
                   <p className="text-sm text-blue-800">
                     <strong>{students.length}</strong> students available for{" "}
-                    {selectedAssignment.semester} semester{" "}
+                    {selectedAssignment.semester} semester
                   </p>
                 </div>
 
-                {/* Selected Students List */}
                 <div>
                   <label className="block text-gray-700 mb-2 font-medium text-sm sm:text-base">
                     Selected Students ({submissionData.studentIds.length})
@@ -1211,9 +1183,8 @@ const FacultyAssignmentsPage = () => {
                   <p className="text-xs sm:text-sm text-yellow-800 flex items-center gap-2">
                     <FiAlertCircle className="flex-shrink-0" />
                     <span>
-                      {
-                        "Submissions will be marked as 'Late' if the submission date is after the due date."
-                      }
+                      Submissions will be marked as &apos;Late&apos; if the
+                      submission date is after the due date.
                     </span>
                   </p>
                 </div>
@@ -1244,7 +1215,7 @@ const FacultyAssignmentsPage = () => {
           </div>
         )}
 
-        {/* Add/Edit Modal */}
+        {/* Add / Edit Modal */}
         {isModalOpen && (
           <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4">
             <div className="bg-white rounded-2xl shadow-xl max-w-2xl w-full max-h-[90vh] overflow-y-auto">
@@ -1376,7 +1347,7 @@ const FacultyAssignmentsPage = () => {
                   />
                 </div>
 
-                {/* Resources Section */}
+                {/* Resources */}
                 <div>
                   <label className="block text-gray-700 mb-2 font-medium">
                     Resources / Materials
@@ -1425,24 +1396,81 @@ const FacultyAssignmentsPage = () => {
                   </div>
                 </div>
 
+                {/* PDF upload + preview */}
                 <div>
                   <label className="block text-gray-700 mb-2 font-medium">
                     PDF File{" "}
                     {!isEditing && <span className="text-red-500">*</span>}
                   </label>
-                  <input
-                    type="file"
-                    accept=".pdf"
-                    onChange={handleFileChange}
-                    required={!isEditing}
-                    className="w-full text-gray-600 px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-purple-500"
-                  />
-                  {isEditing && (
-                    <p className="text-xs text-gray-500 mt-1">
-                      Leave empty to keep current PDF
+
+                  {!formData.pdfFile && (
+                    <div className="relative border-2 border-dashed border-gray-300 rounded-lg p-6 transition-colors hover:border-purple-400 hover:bg-purple-50/30">
+                      <input
+                        type="file"
+                        accept=".pdf"
+                        onChange={handleFileChange}
+                        required={!isEditing}
+                        className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
+                      />
+                      <div className="flex flex-col items-center justify-center text-center pointer-events-none">
+                        <svg
+                          className="w-10 h-10 text-gray-400 mb-2"
+                          fill="none"
+                          stroke="currentColor"
+                          viewBox="0 0 24 24"
+                        >
+                          <path
+                            strokeLinecap="round"
+                            strokeLinejoin="round"
+                            strokeWidth={2}
+                            d="M7 16a4 4 0 01-.88-7.903A5 5 0 1115.9 6L16 6a5 5 0 011 9.9M15 13l-3-3m0 0l-3 3m3-3v12"
+                          />
+                        </svg>
+                        <p className="text-gray-600 text-sm font-medium">
+                          Click to upload or drag and drop
+                        </p>
+                        <p className="text-gray-400 text-xs mt-1">
+                          PDF files only • Max 10MB
+                        </p>
+                      </div>
+                    </div>
+                  )}
+
+                  {formData.pdfFile && pdfPreviewUrl && (
+                    <div className="border border-gray-200 rounded-lg overflow-hidden bg-gray-50">
+                      <div className="flex items-center justify-between gap-2 px-3 py-2 bg-white border-b border-gray-200">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <FaFilePdf className="text-red-500 flex-shrink-0" />
+                          <p className="text-sm text-gray-800 truncate">
+                            {formData.pdfFile.name}
+                          </p>
+                          <p className="text-xs text-gray-500 whitespace-nowrap">
+                            ({(formData.pdfFile.size / 1024).toFixed(0)} KB)
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={clearSelectedPdf}
+                          className="p-1 text-red-600 hover:bg-red-50 rounded transition flex-shrink-0"
+                          title="Remove file"
+                        >
+                          <FiX size={16} />
+                        </button>
+                      </div>
+                      <iframe
+                        src={pdfPreviewUrl}
+                        title="PDF preview"
+                        className="w-full h-64 bg-white"
+                      />
+                    </div>
+                  )}
+
+                  {isEditing && !formData.pdfFile && (
+                    <p className="text-xs text-gray-500 mt-2">
+                      Leave empty to keep current PDF.
                     </p>
                   )}
-                  <p className="text-xs text-gray-500 mt-1">
+                  <p className="text-xs text-gray-500 mt-2">
                     Maximum file size: 10MB. Only PDF files are allowed.
                   </p>
                 </div>
@@ -1455,7 +1483,7 @@ const FacultyAssignmentsPage = () => {
                   >
                     <FiSave className="inline" />
                     {uploading
-                      ? "Uploading..."
+                      ? "Processing..."
                       : isEditing
                         ? "Update Assignment"
                         : "Create Assignment"}

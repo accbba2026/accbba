@@ -1,7 +1,11 @@
+// app/api/cr/assignments/route.js
 import { connectToDatabase } from "@/app/lib/mongodb";
 import Assignment from "@/app/models/Assignment";
 import { NextResponse } from "next/server";
 import { getCurrentUser } from "@/app/lib/authUtils";
+
+export const runtime = "nodejs";
+export const dynamic = "force-dynamic"; // never cache the response
 
 export async function GET(request) {
   try {
@@ -16,14 +20,16 @@ export async function GET(request) {
     }
 
     const { searchParams } = new URL(request.url);
-    const semester = searchParams.get("semester");
+    const semester = searchParams.get("semester") || currentUser.semester;
 
     const assignments = await Assignment.find({
-      semester: semester || currentUser.semester,
+      semester,
       status: "published",
-    }).populate("course", "courseName courseCode");
+    })
+      .populate("course", "courseName courseCode")
+      .lean(); // plain objects → faster
 
-    // Sort assignments manually with custom logic
+    // Sort: non-expired first (soonest first), then expired (most recent first)
     const today = new Date();
     today.setHours(0, 0, 0, 0);
 
@@ -36,27 +42,25 @@ export async function GET(request) {
       const diffA = dateA - today;
       const diffB = dateB - today;
 
-      // Check if expired
       const isExpiredA = diffA < 0;
       const isExpiredB = diffB < 0;
 
-      // Expired assignments go to the bottom
       if (isExpiredA && !isExpiredB) return 1;
       if (!isExpiredA && isExpiredB) return -1;
-
-      // Both expired: sort by most recent first (closer to today)
-      if (isExpiredA && isExpiredB) {
-        return dateB - dateA;
-      }
-
-      // Both not expired: sort by days remaining (ascending)
+      if (isExpiredA && isExpiredB) return dateB - dateA;
       return diffA - diffB;
     });
 
-    return NextResponse.json({ success: true, data: sortedAssignments });
+    return NextResponse.json({
+      success: true,
+      data: sortedAssignments,
+      count: sortedAssignments.length,
+      semester,
+    });
   } catch (error) {
+    console.error("Error fetching CR assignments:", error);
     return NextResponse.json(
-      { success: false, message: error.message },
+      { success: false, message: error.message || "Server error" },
       { status: 500 },
     );
   }

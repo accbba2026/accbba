@@ -5,6 +5,9 @@ import User from "@/app/models/User";
 import { NextResponse } from "next/server";
 import { getCurrentUser } from "@/app/lib/authUtils";
 
+// Semesters where major is irrelevant (1st–6th) vs. major-specific (7th–8th)
+const MAJOR_SPECIFIC_SEMESTERS = ["7th", "8th"];
+
 export async function GET(request) {
   try {
     await connectToDatabase();
@@ -21,10 +24,6 @@ export async function GET(request) {
     const studentId = searchParams.get("studentId");
     const semester = searchParams.get("semester");
 
-    console.log("=== Attendance API Debug ===");
-    console.log("Student ID:", studentId);
-    console.log("Semester:", semester);
-
     if (!studentId || !semester) {
       return NextResponse.json(
         { success: false, message: "Student ID and semester are required" },
@@ -32,7 +31,6 @@ export async function GET(request) {
       );
     }
 
-    // Verify the student is requesting their own data
     if (studentId !== currentUser._id.toString()) {
       return NextResponse.json(
         { success: false, message: "Unauthorized" },
@@ -40,44 +38,55 @@ export async function GET(request) {
       );
     }
 
-    // Step 1: Get ALL distinct dates (class days) for this semester
-    // This tells us how many classes were held in total for the semester
-    const allClassDates = await Attendance.distinct("date", { semester });
-    console.log(`Total class days in ${semester} semester: ${allClassDates.length}`);
-    console.log("Class dates:", allClassDates.sort());
+    // Fetch the student to get their major
+    const studentInfo = await User.findById(studentId).select(
+      "name collegeId email semester major"
+    );
+    if (!studentInfo) {
+      return NextResponse.json(
+        { success: false, message: "Student not found" },
+        { status: 404 }
+      );
+    }
 
-    // Step 2: Get attendance records for this specific student
+    const studentMajor = studentInfo.major || null;
+    const isMajorSpecific = MAJOR_SPECIFIC_SEMESTERS.includes(semester);
+
+    // Build the scope filter:
+    //  - 1st–6th: major is null for everyone; just match semester
+    //  - 7th–8th: must match the student's major
+    const scopeFilter = isMajorSpecific
+      ? { semester, major: studentMajor }
+      : { semester, major: null };
+
+    // Step 1: Only class days relevant to THIS student's major
+    const allClassDates = await Attendance.distinct("date", scopeFilter);
+
+    // Step 2: Only this student's records within their major scope
     const studentAttendance = await Attendance.find({
-      semester,
-      studentId
+      ...scopeFilter,
+      studentId,
     })
       .populate("studentId", "name collegeId email")
       .populate("inputBy", "name")
       .sort({ date: 1 });
 
-    console.log(`Student attendance records found: ${studentAttendance.length}`);
-
-    // Step 3: Create a map of dates where student was present
+    // Step 3–4: Build the present-date map and grouped data
     const presentDatesMap = new Map();
-    studentAttendance.forEach(record => {
+    studentAttendance.forEach((record) => {
       presentDatesMap.set(record.date, record);
     });
 
-    // Step 4: Build the complete attendance data for all class dates
     const groupedByDate = {};
-    allClassDates.forEach(date => {
-      if (presentDatesMap.has(date)) {
-        groupedByDate[date] = [presentDatesMap.get(date)];
-      } else {
-        // Student was absent on this date
-        groupedByDate[date] = [];
-      }
+    allClassDates.forEach((date) => {
+      groupedByDate[date] = presentDatesMap.has(date)
+        ? [presentDatesMap.get(date)]
+        : [];
     });
 
-    // Step 5: Get sorted dates (oldest to newest for table display)
-    const sortedDates = [...allClassDates].sort((a, b) => new Date(a) - new Date(b));
-
-    const studentInfo = await User.findById(studentId).select("name collegeId email semester");
+    const sortedDates = [...allClassDates].sort(
+      (a, b) => new Date(a) - new Date(b)
+    );
 
     return NextResponse.json({
       success: true,
@@ -85,15 +94,18 @@ export async function GET(request) {
       dates: sortedDates,
       totalDates: allClassDates.length,
       studentInfo: {
-        name: studentInfo?.name || currentUser.name,
-        collegeId: studentInfo?.collegeId || currentUser.collegeId,
-        semester: studentInfo?.semester || currentUser.semester,
+        name: studentInfo.name || currentUser.name,
+        collegeId: studentInfo.collegeId || currentUser.collegeId,
+        semester: studentInfo.semester || currentUser.semester,
+        major: studentInfo.major || null,
       },
       debug: {
+        semester,
+        majorScope: isMajorSpecific ? studentMajor : null,
         totalClassDays: allClassDates.length,
         studentPresentDays: studentAttendance.length,
-        absentDays: allClassDates.length - studentAttendance.length
-      }
+        absentDays: allClassDates.length - studentAttendance.length,
+      },
     });
   } catch (error) {
     console.error("Error fetching student attendance:", error);

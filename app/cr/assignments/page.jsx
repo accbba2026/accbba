@@ -1,15 +1,13 @@
 // app/cr/assignments/page.jsx
 "use client";
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef, useCallback } from "react";
 import { useAuth } from "@/app/context/AuthContext";
 import {
   FiSearch,
   FiRefreshCw,
   FiFileText,
   FiDownload,
-  FiUpload,
   FiCheckCircle,
-  FiClock,
   FiPlus,
   FiEdit2,
   FiTrash2,
@@ -22,21 +20,35 @@ import {
 } from "react-icons/fi";
 import { FaStar, FaFilePdf, FaUserCheck } from "react-icons/fa";
 import Link from "next/link";
+import toast from "react-hot-toast";
 
-// Report Modal Component
+// ---------- fetch with timeout ----------
+const fetchWithTimeout = async (url, options = {}, timeoutMs = 15000) => {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...options, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+};
 
 const CRAssignmentsPage = () => {
   const { user } = useAuth();
+
   const [assignments, setAssignments] = useState([]);
   const [courses, setCourses] = useState([]);
   const [students, setStudents] = useState([]);
   const [loading, setLoading] = useState(false);
+  const [assignmentsError, setAssignmentsError] = useState(null);
   const [submissionsLoading, setSubmissionsLoading] = useState({});
   const [expandedAssignments, setExpandedAssignments] = useState({});
   const [assignmentSubmissions, setAssignmentSubmissions] = useState({});
   const [searchTerm, setSearchTerm] = useState("");
   const [selectedCourse, setSelectedCourse] = useState("all");
-  const [message, setMessage] = useState({ type: "", text: "" });
+
+  // guards against double-fetch races (React StrictMode)
+  const fetchingRef = useRef(false);
 
   // Submission Modal
   const [showSubmissionModal, setShowSubmissionModal] = useState(false);
@@ -48,16 +60,19 @@ const CRAssignmentsPage = () => {
   });
   const [studentSuggestions, setStudentSuggestions] = useState([]);
 
-  // Assignment Creation Modal
+  // Create/Edit Modal
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [isEditing, setIsEditing] = useState(false);
   const [editingAssignment, setEditingAssignment] = useState(null);
 
   // Report Modal
   const [showReportModal, setShowReportModal] = useState(false);
-  const [reportLoading, setReportLoading] = useState(false);
 
-  // ✅ CORRECT: Declare formData state here
+  // PDF preview
+  const [pdfPreviewUrl, setPdfPreviewUrl] = useState(null);
+
+  const [uploading, setUploading] = useState(false);
+
   const [formData, setFormData] = useState({
     title: "",
     description: "",
@@ -72,109 +87,140 @@ const CRAssignmentsPage = () => {
   });
 
   const crSemester = user?.semester || "1st";
-  const semesters = ["1st", "2nd", "3rd", "4th", "5th", "6th", "7th", "8th"];
 
-  // Helper function to show error messages
   const showError = (error) => {
     console.error("Error:", error);
-    setMessage({
-      type: "error",
-      text: error.message || "An unexpected error occurred",
-    });
+    toast.error(error?.message || "An unexpected error occurred");
   };
 
-  // Fetch assignments for CR's semester
-  const fetchAssignments = async () => {
-    setLoading(true);
+  // ---------- assignments fetch (with retry on timeout) ----------
+  const fetchAssignments = useCallback(
+    async ({ silent = false, isRetry = false } = {}) => {
+      if (fetchingRef.current) return;
+      fetchingRef.current = true;
+
+      if (!silent) setLoading(true);
+      setAssignmentsError(null);
+
+      try {
+        let response;
+        try {
+          response = await fetchWithTimeout(
+            `/api/cr/assignments?semester=${encodeURIComponent(crSemester)}`,
+            { cache: "no-store" },
+            15000,
+          );
+        } catch (err) {
+          if (!isRetry) {
+            // one silent retry before surfacing
+            fetchingRef.current = false;
+            return fetchAssignments({ silent, isRetry: true });
+          }
+          throw new Error(
+            err.name === "AbortError"
+              ? "Request timed out. Please check your connection."
+              : err.message || "Network error",
+          );
+        }
+
+        if (!response.ok) {
+          const e = await response.json().catch(() => ({}));
+          throw new Error(
+            e.message || `Server error (${response.status})`,
+          );
+        }
+
+        const data = await response.json();
+        if (!data.success) {
+          throw new Error(data.message || "Failed to load assignments");
+        }
+        setAssignments(data.data || []);
+      } catch (err) {
+        setAssignmentsError(err.message || "Failed to load assignments");
+        setAssignments([]);
+        if (!silent) toast.error(err.message || "Failed to load assignments");
+      } finally {
+        fetchingRef.current = false;
+        setLoading(false);
+      }
+    },
+    [crSemester],
+  );
+
+  const fetchCourses = useCallback(async () => {
     try {
-      const response = await fetch(
-        `/api/cr/assignments?semester=${crSemester}`,
+      const res = await fetchWithTimeout(
+        `/api/cr/courses?semester=${encodeURIComponent(crSemester)}`,
+        { cache: "no-store" },
+        15000,
       );
-      if (!response.ok) throw new Error("Failed to fetch assignments");
-
-      const data = await response.json();
-      if (data.success) setAssignments(data.data);
-    } catch (error) {
-      showError(error);
-    } finally {
-      setLoading(false);
+      if (!res.ok) throw new Error("Failed to fetch courses");
+      const data = await res.json();
+      if (data.success) setCourses(data.data || []);
+    } catch (err) {
+      console.error("Error fetching courses:", err);
     }
-  };
+  }, [crSemester]);
 
-  // Fetch courses for CR's semester
-  const fetchCourses = async () => {
+  const fetchStudents = useCallback(async () => {
     try {
-      const response = await fetch(`/api/cr/courses?semester=${crSemester}`);
-      if (!response.ok) throw new Error("Failed to fetch courses");
-
-      const data = await response.json();
-      if (data.success) setCourses(data.data);
-    } catch (error) {
-      console.error("Error fetching courses:", error);
-    }
-  };
-
-  // Fetch students for CR's semester
-  const fetchStudents = async () => {
-    try {
-      const response = await fetch(
-        `/api/cr/get-students?semester=${crSemester}`,
+      const res = await fetchWithTimeout(
+        `/api/cr/get-students?semester=${encodeURIComponent(crSemester)}`,
+        { cache: "no-store" },
+        15000,
       );
-      if (!response.ok) throw new Error("Failed to fetch students");
-
-      const data = await response.json();
-      if (data.success) setStudents(data.data);
-    } catch (error) {
-      console.error("Error fetching students:", error);
+      if (!res.ok) throw new Error("Failed to fetch students");
+      const data = await res.json();
+      if (data.success) setStudents(data.data || []);
+    } catch (err) {
+      console.error("Error fetching students:", err);
     }
-  };
+  }, [crSemester]);
 
-  // Fetch submissions for an assignment
   const fetchSubmissionsForAssignment = async (assignmentId) => {
     setSubmissionsLoading((prev) => ({ ...prev, [assignmentId]: true }));
     try {
-      const response = await fetch(
+      const res = await fetchWithTimeout(
         `/api/cr/assignments/submissions?assignmentId=${assignmentId}`,
+        { cache: "no-store" },
+        15000,
       );
-      if (!response.ok) throw new Error("Failed to fetch submissions");
-
-      const data = await response.json();
+      if (!res.ok) throw new Error("Failed to fetch submissions");
+      const data = await res.json();
       if (data.success) {
         setAssignmentSubmissions((prev) => ({
           ...prev,
-          [assignmentId]: data.data,
+          [assignmentId]: data.data || [],
         }));
       }
-    } catch (error) {
-      console.error("Error fetching submissions:", error);
+    } catch (err) {
+      console.error("Error fetching submissions:", err);
+      toast.error("Could not load submissions. Try expanding again.");
     } finally {
       setSubmissionsLoading((prev) => ({ ...prev, [assignmentId]: false }));
     }
   };
 
-  // Toggle assignment expansion
   const toggleAssignment = async (assignmentId) => {
     const isExpanded = expandedAssignments[assignmentId];
     setExpandedAssignments((prev) => ({
       ...prev,
       [assignmentId]: !isExpanded,
     }));
-
     if (!isExpanded && !assignmentSubmissions[assignmentId]) {
       await fetchSubmissionsForAssignment(assignmentId);
     }
   };
 
   useEffect(() => {
-    if (user) {
-      //eslint-disable-next-line
-      fetchAssignments();
-      fetchCourses();
-      fetchStudents();
-    }
-  }, [user]);
+    if (!user) return;
+    fetchAssignments();
+    fetchCourses();
+    fetchStudents();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [user?._id, user?.id]);
 
-  // Get unique courses for filter
+  // ---------- filters ----------
   const filterCourses = [
     ...new Map(
       assignments.map((a) => [
@@ -186,25 +232,22 @@ const CRAssignmentsPage = () => {
         },
       ]),
     ).values(),
-  ];
+  ].filter((c) => c.id);
 
-  // Filter assignments
   const filteredAssignments = assignments.filter((assignment) => {
-    const matchesSearch =
-      assignment.title.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      assignment.course?.courseName
-        ?.toLowerCase()
-        .includes(searchTerm.toLowerCase());
+    const title = (assignment.title || "").toLowerCase();
+    const courseName = (assignment.course?.courseName || "").toLowerCase();
+    const q = searchTerm.toLowerCase();
+    const matchesSearch = title.includes(q) || courseName.includes(q);
     const matchesCourse =
       selectedCourse === "all" || assignment.course?._id === selectedCourse;
     return matchesSearch && matchesCourse;
   });
 
-  // Search students by college ID or name
+  // ---------- student select ----------
   const handleStudentInputChange = (e) => {
     const value = e.target.value;
-    setSubmissionData({ ...submissionData, studentInput: value });
-
+    setSubmissionData((p) => ({ ...p, studentInput: value }));
     if (value.length > 1) {
       const filtered = students.filter(
         (s) =>
@@ -217,96 +260,94 @@ const CRAssignmentsPage = () => {
     }
   };
 
-  // Add student to submission list
   const addStudent = (student) => {
-    if (!submissionData.studentIds.includes(student._id)) {
-      setSubmissionData({
-        ...submissionData,
-        studentIds: [...submissionData.studentIds, student._id],
-        studentInput: "",
-      });
-    }
+    setSubmissionData((p) =>
+      p.studentIds.includes(student._id)
+        ? { ...p, studentInput: "" }
+        : {
+            ...p,
+            studentIds: [...p.studentIds, student._id],
+            studentInput: "",
+          },
+    );
     setStudentSuggestions([]);
   };
 
-  // Add multiple students by college IDs (comma separated)
   const addMultipleStudents = (collegeIdsString) => {
-    const ids = collegeIdsString.split(/[,\s]+/).filter((id) => id.trim());
-    const newStudents = students.filter((s) => ids.includes(s.collegeId));
-    const newStudentIds = [...submissionData.studentIds];
+    const ids = collegeIdsString.split(/[,\s]+/).filter(Boolean);
+    const found = students.filter((s) => ids.includes(s.collegeId));
+    const missing = ids.filter(
+      (id) => !students.some((s) => s.collegeId === id),
+    );
 
-    newStudents.forEach((student) => {
-      if (!newStudentIds.includes(student._id)) {
-        newStudentIds.push(student._id);
-      }
-    });
-
-    setSubmissionData({
-      ...submissionData,
-      studentIds: newStudentIds,
-      studentInput: "",
+    setSubmissionData((p) => {
+      const next = [...p.studentIds];
+      found.forEach((s) => {
+        if (!next.includes(s._id)) next.push(s._id);
+      });
+      return { ...p, studentIds: next, studentInput: "" };
     });
     setStudentSuggestions([]);
+
+    if (missing.length) {
+      toast.error(`Not found: ${missing.join(", ")}`);
+    }
+    if (found.length) {
+      toast.success(`Added ${found.length} student(s)`);
+    }
   };
 
-  // Remove student from submission list
   const removeStudent = (studentId) => {
-    setSubmissionData({
-      ...submissionData,
-      studentIds: submissionData.studentIds.filter((id) => id !== studentId),
-    });
+    setSubmissionData((p) => ({
+      ...p,
+      studentIds: p.studentIds.filter((id) => id !== studentId),
+    }));
   };
 
-  // Submit assignment for selected students
+  // ---------- submit assignment ----------
   const handleSubmitAssignment = async (e) => {
     e.preventDefault();
     if (submissionData.studentIds.length === 0) {
-      setMessage({ type: "error", text: "Please select at least one student" });
+      toast.error("Please select at least one student");
       return;
     }
-
     if (!submissionData.submissionDate) {
-      setMessage({ type: "error", text: "Please select submission date" });
+      toast.error("Please select submission date");
       return;
     }
-
     setUploading(true);
+    const tid = toast.loading("Submitting...");
     try {
-      const response = await fetch("/api/cr/assignments/bulk-submit", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          assignmentId: selectedAssignment._id,
-          studentIds: submissionData.studentIds,
-          submissionDate: submissionData.submissionDate,
-        }),
+      const res = await fetchWithTimeout(
+        "/api/cr/assignments/bulk-submit",
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            assignmentId: selectedAssignment._id,
+            studentIds: submissionData.studentIds,
+            submissionDate: submissionData.submissionDate,
+          }),
+        },
+        20000,
+      );
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        throw new Error(data.message || "Submission failed");
+      }
+      toast.success(
+        `Submitted for ${data.submittedCount ?? submissionData.studentIds.length} student(s)`,
+        { id: tid },
+      );
+      setShowSubmissionModal(false);
+      setSubmissionData({
+        studentIds: [],
+        studentInput: "",
+        submissionDate: "",
       });
-
-      if (!response.ok) {
-        const errorData = await response.json();
-        throw new Error(errorData.message || "Submission failed");
-      }
-
-      const data = await response.json();
-
-      if (data.success) {
-        setMessage({
-          type: "success",
-          text: `Assignment submitted successfully for ${data.submittedCount} student(s)!`,
-        });
-        setShowSubmissionModal(false);
-        setSubmissionData({
-          studentIds: [],
-          studentInput: "",
-          submissionDate: "",
-        });
-        // Refresh submissions for this assignment
-        await fetchSubmissionsForAssignment(selectedAssignment._id);
-      } else {
-        throw new Error(data.message);
-      }
-    } catch (error) {
-      showError(error);
+      await fetchSubmissionsForAssignment(selectedAssignment._id);
+    } catch (err) {
+      toast.error(err.message || "Submission failed", { id: tid });
     } finally {
       setUploading(false);
     }
@@ -314,86 +355,55 @@ const CRAssignmentsPage = () => {
 
   const getSubmissionStatus = (submissionDate) => {
     if (!submissionDate) return { text: "No Date", color: "gray" };
-
     const today = new Date();
     today.setHours(0, 0, 0, 0);
-
     const subDate = new Date(submissionDate);
     subDate.setHours(0, 0, 0, 0);
-
-    const diffTime = subDate - today;
-    const diffDays = Math.ceil(diffTime / (1000 * 60 * 60 * 24));
-
-    if (diffDays === 0) {
-      return { text: "Submit Day", color: "orange" };
-    } else if (diffDays === 1) {
-      return { text: "1 Day Left", color: "green" };
-    } else if (diffDays === 2) {
-      return { text: "2 Days Left", color: "green" };
-    } else if (diffDays > 2) {
-      return { text: `${diffDays} Days Left`, color: "green" };
-    } else if (diffDays === -1) {
-      return { text: "Expired", color: "red" };
-    } else {
-      return { text: "Expired", color: "red" };
-    }
+    const diffDays = Math.ceil((subDate - today) / (1000 * 60 * 60 * 24));
+    if (diffDays === 0) return { text: "Submit Day", color: "orange" };
+    if (diffDays === 1) return { text: "1 Day Left", color: "green" };
+    if (diffDays === 2) return { text: "2 Days Left", color: "green" };
+    if (diffDays > 2) return { text: `${diffDays} Days Left`, color: "green" };
+    return { text: "Expired", color: "red" };
   };
 
-  // Validate file before upload
+  // ---------- file + upload ----------
   const validateFile = (file) => {
     if (!file) return { valid: false, message: "No file selected" };
-
     const maxSize = 10 * 1024 * 1024;
     if (file.size > maxSize) {
       return {
         valid: false,
-        message: `File too large! Maximum size is 10MB. Your file is ${(file.size / (1024 * 1024)).toFixed(2)}MB`,
+        message: `File too large! Max 10MB. Yours is ${(file.size / (1024 * 1024)).toFixed(2)}MB`,
       };
     }
-
     if (file.type !== "application/pdf") {
       return { valid: false, message: "Only PDF files are allowed!" };
     }
-
     return { valid: true };
   };
 
-  // Upload file to Cloudinary
   const uploadFileToCloudinary = async (file, retries = 3) => {
     for (let i = 0; i < retries; i++) {
       try {
-        const formDataUpload = new FormData();
-        formDataUpload.append("file", file);
-        formDataUpload.append("upload_preset", "bba_assignments");
+        const fd = new FormData();
+        fd.append("file", file);
+        fd.append("upload_preset", "bba_assignments");
 
         const controller = new AbortController();
-        const timeoutId = setTimeout(() => controller.abort(), 60000);
-
-        const response = await fetch(
+        const t = setTimeout(() => controller.abort(), 60000);
+        const res = await fetch(
           `https://api.cloudinary.com/v1_1/dgbfi39pm/upload`,
-          {
-            method: "POST",
-            body: formDataUpload,
-            signal: controller.signal,
-          },
+          { method: "POST", body: fd, signal: controller.signal },
         );
+        clearTimeout(t);
 
-        clearTimeout(timeoutId);
-
-        if (!response.ok) {
-          const errorData = await response.json();
-          throw new Error(
-            errorData.error?.message ||
-              `Upload failed with status ${response.status}`,
-          );
+        if (!res.ok) {
+          const e = await res.json().catch(() => ({}));
+          throw new Error(e.error?.message || `Upload failed (${res.status})`);
         }
-
-        const data = await response.json();
-
-        if (!data.secure_url) {
-          throw new Error("No URL returned from Cloudinary");
-        }
-
+        const data = await res.json();
+        if (!data.secure_url) throw new Error("No URL returned from Cloudinary");
         return {
           success: true,
           url: data.secure_url,
@@ -401,66 +411,70 @@ const CRAssignmentsPage = () => {
           fileName: file.name,
           fileSize: file.size,
         };
-      } catch (error) {
-        console.error(`Upload attempt ${i + 1} failed:`, error);
-
+      } catch (err) {
+        console.error(`Upload attempt ${i + 1} failed:`, err);
         if (i === retries - 1) {
           return {
             success: false,
-            message:
-              error.message || "Failed to upload file after multiple attempts",
+            message: err.message || "Failed to upload file after retries",
           };
         }
-
-        await new Promise((resolve) =>
-          setTimeout(resolve, 1000 * Math.pow(2, i)),
-        );
+        await new Promise((r) => setTimeout(r, 1000 * Math.pow(2, i)));
       }
     }
     return { success: false, message: "Upload failed" };
   };
 
-  // CR Assignment Creation Functions
+  // ---------- CR create/edit ----------
   const handleInputChange = (e) => {
     const { name, value } = e.target;
-    setFormData({ ...formData, [name]: value });
+    setFormData((p) => ({ ...p, [name]: value }));
   };
 
   const handleFileChange = (e) => {
     const file = e.target.files[0];
-    const validation = validateFile(file);
-    if (!validation.valid) {
-      setMessage({ type: "error", text: validation.message });
+    if (!file) return;
+    const v = validateFile(file);
+    if (!v.valid) {
+      toast.error(v.message);
       e.target.value = "";
       return;
     }
-    setFormData({ ...formData, pdfFile: file });
+    if (pdfPreviewUrl) URL.revokeObjectURL(pdfPreviewUrl);
+    setPdfPreviewUrl(URL.createObjectURL(file));
+    setFormData((p) => ({ ...p, pdfFile: file }));
+    toast.success(`Selected: ${file.name}`);
   };
 
-  // Add resource field
-  const addResource = () => {
-    setFormData({
-      ...formData,
-      resources: [...formData.resources, { title: "", url: "" }],
+  const clearSelectedPdf = () => {
+    if (pdfPreviewUrl) URL.revokeObjectURL(pdfPreviewUrl);
+    setPdfPreviewUrl(null);
+    setFormData((p) => ({ ...p, pdfFile: null }));
+  };
+
+  const addResource = () =>
+    setFormData((p) => ({
+      ...p,
+      resources: [...p.resources, { title: "", url: "" }],
+    }));
+
+  const removeResource = (index) =>
+    setFormData((p) => ({
+      ...p,
+      resources: p.resources.filter((_, i) => i !== index),
+    }));
+
+  const updateResource = (index, field, value) =>
+    setFormData((p) => {
+      const next = [...p.resources];
+      next[index] = { ...next[index], [field]: value };
+      return { ...p, resources: next };
     });
-  };
-
-  // Remove resource field
-  const removeResource = (index) => {
-    const newResources = formData.resources.filter((_, i) => i !== index);
-    setFormData({ ...formData, resources: newResources });
-  };
-
-  // Update resource field
-  const updateResource = (index, field, value) => {
-    const newResources = [...formData.resources];
-    newResources[index][field] = value;
-    setFormData({ ...formData, resources: newResources });
-  };
 
   const openCreateModal = () => {
     setIsEditing(false);
     setEditingAssignment(null);
+    clearSelectedPdf();
     setFormData({
       title: "",
       description: "",
@@ -479,12 +493,13 @@ const CRAssignmentsPage = () => {
   const openEditModal = (assignment) => {
     setIsEditing(true);
     setEditingAssignment(assignment);
+    clearSelectedPdf();
     setFormData({
-      title: assignment.title,
-      description: assignment.description,
+      title: assignment.title || "",
+      description: assignment.description || "",
       chapter: assignment.chapter || "",
-      semester: assignment.semester,
-      course: assignment.course?._id || assignment.course,
+      semester: assignment.semester || crSemester,
+      course: assignment.course?._id || assignment.course || "",
       submissionDate: assignment.submissionDate?.split("T")[0] || "",
       dueDate: assignment.dueDate?.split("T")[0] || "",
       instructions: assignment.instructions || "",
@@ -506,8 +521,8 @@ const CRAssignmentsPage = () => {
   const handleCreateAssignment = async (e) => {
     e.preventDefault();
     setUploading(true);
-    setMessage({ type: "", text: "" });
 
+    const tid = toast.loading(isEditing ? "Updating..." : "Creating...");
     try {
       if (!formData.title) throw new Error("Title is required");
       if (!formData.description) throw new Error("Description is required");
@@ -515,23 +530,14 @@ const CRAssignmentsPage = () => {
 
       let pdfData = null;
       if (formData.pdfFile) {
-        const uploadResult = await uploadFileToCloudinary(formData.pdfFile);
-        if (!uploadResult.success) throw new Error(uploadResult.message);
+        const up = await uploadFileToCloudinary(formData.pdfFile);
+        if (!up.success) throw new Error(up.message);
         pdfData = {
-          pdfUrl: uploadResult.url,
-          pdfPublicId: uploadResult.publicId,
-          pdfFileName: uploadResult.fileName,
-          pdfFileSize: uploadResult.fileSize,
+          pdfUrl: up.url,
+          pdfPublicId: up.publicId,
+          pdfFileName: up.fileName,
+          pdfFileSize: up.fileSize,
         };
-      } else if (
-        !isEditing &&
-        !formData.pdfFile &&
-        (!formData.resources ||
-          formData.resources.length === 0 ||
-          !formData.resources[0].url)
-      ) {
-        // PDF is now optional - remove this error or show warning only
-        // throw new Error("Please upload a PDF file or add resources");
       }
 
       const url = isEditing
@@ -550,35 +556,33 @@ const CRAssignmentsPage = () => {
         ...pdfData,
       };
 
-      const response = await fetch(url, {
-        method,
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(
-          isEditing ? { id: editingAssignment._id, ...body } : body,
-        ),
-      });
-
-      if (!response.ok) {
-        const errorData = await response.json();
-        throw new Error(errorData.message || "Request failed");
+      const res = await fetchWithTimeout(
+        url,
+        {
+          method,
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(
+            isEditing ? { id: editingAssignment._id, ...body } : body,
+          ),
+        },
+        30000,
+      );
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        throw new Error(data.message || "Request failed");
       }
 
-      const data = await response.json();
-
-      if (data.success) {
-        setMessage({
-          type: "success",
-          text: isEditing
-            ? "Assignment updated successfully!"
-            : "Assignment created successfully!",
-        });
-        setShowCreateModal(false);
-        fetchAssignments();
-      } else {
-        throw new Error(data.message);
-      }
-    } catch (error) {
-      showError(error);
+      toast.success(
+        isEditing
+          ? "Assignment updated successfully!"
+          : "Assignment created successfully!",
+        { id: tid },
+      );
+      setShowCreateModal(false);
+      clearSelectedPdf();
+      fetchAssignments({ silent: true });
+    } catch (err) {
+      toast.error(err.message || "Request failed", { id: tid });
     } finally {
       setUploading(false);
     }
@@ -593,42 +597,31 @@ const CRAssignmentsPage = () => {
       return;
 
     setLoading(true);
+    const tid = toast.loading("Deleting...");
     try {
-      const response = await fetch("/api/cr/assignments/delete", {
-        method: "DELETE",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ id }),
-      });
-
-      const data = await response.json();
-      if (data.success) {
-        setMessage({
-          type: "success",
-          text: "Assignment deleted successfully!",
-        });
-        fetchAssignments();
-      } else {
-        throw new Error(data.message);
+      const res = await fetchWithTimeout(
+        "/api/cr/assignments/delete",
+        {
+          method: "DELETE",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ id }),
+        },
+        20000,
+      );
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        throw new Error(data.message || "Delete failed");
       }
-    } catch (error) {
-      showError(error);
+      toast.success("Assignment deleted successfully!", { id: tid });
+      fetchAssignments({ silent: true });
+    } catch (err) {
+      toast.error(err.message || "Delete failed", { id: tid });
     } finally {
       setLoading(false);
     }
   };
 
-  const [uploading, setUploading] = useState(false);
-
-  const formatDate = (date) => {
-    return new Date(date).toLocaleDateString("en-US", {
-      year: "numeric",
-      month: "short",
-      day: "numeric",
-      hour: "2-digit",
-      minute: "2-digit",
-    });
-  };
-
+  // ---------- formatters ----------
   const formatDateShort = (date) => {
     if (!date) return "N/A";
     return new Date(date).toLocaleDateString("en-US", {
@@ -638,9 +631,9 @@ const CRAssignmentsPage = () => {
     });
   };
 
-  // Create a map of course colors (consistent across all assignments)
+  // ---------- course colors ----------
   const courseColorMap = React.useMemo(() => {
-    const colorMap = new Map();
+    const map = new Map();
     const lightColors = [
       "bg-green-200",
       "bg-blue-200",
@@ -659,101 +652,18 @@ const CRAssignmentsPage = () => {
       "bg-rose-200",
       "bg-sky-200",
     ];
-
-    // Assign a unique color to each unique course
-    let colorIndex = 0;
-    assignments.forEach((assignment) => {
-      const courseId = assignment.course?._id;
-      const courseName = assignment.course?.courseName;
-
-      if (courseId && !colorMap.has(courseId)) {
-        colorMap.set(courseId, lightColors[colorIndex % lightColors.length]);
-        colorIndex++;
+    let i = 0;
+    assignments.forEach((a) => {
+      const id = a.course?._id;
+      if (id && !map.has(id)) {
+        map.set(id, lightColors[i % lightColors.length]);
+        i++;
       }
     });
-
-    return colorMap;
+    return map;
   }, [assignments]);
 
-  const ReportModal = () => {
-    const [selectedCourse, setSelectedCourse] = useState("");
-    const [generating, setGenerating] = useState(false);
-
-    const generateReport = async () => {
-      setGenerating(true);
-      try {
-        const response = await fetch("/api/cr/assignments/report", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            semester: crSemester,
-            courseId: selectedCourse,
-          }),
-        });
-
-        if (!response.ok) throw new Error("Failed to generate report");
-
-        const blob = await response.blob();
-        const url = window.URL.createObjectURL(blob);
-        const link = document.createElement("a");
-        link.href = url;
-        link.download = `assignment-report-${new Date().toISOString().split("T")[0]}.pdf`;
-        document.body.appendChild(link);
-        link.click();
-        document.body.removeChild(link);
-        window.URL.revokeObjectURL(url);
-
-        setShowReportModal(false);
-      } catch (error) {
-        console.error("Error generating report:", error);
-        setMessage({ type: "error", text: "Failed to generate report" });
-      } finally {
-        setGenerating(false);
-      }
-    };
-
-    return (
-      <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-2 sm:p-4">
-        <div className="bg-white rounded-2xl shadow-xl w-full max-w-md">
-          <div className="flex justify-between items-center p-6 border-b border-gray-200">
-            <h2 className="text-xl font-semibold text-gray-900">
-              Generate Assignment Report
-            </h2>
-            <button
-              onClick={() => setShowReportModal(false)}
-              className="text-gray-400 hover:text-gray-600"
-            >
-              <FiX size={24} />
-            </button>
-          </div>
-
-          <div className="p-6 space-y-4">
-            <div className="bg-blue-50 border border-blue-200 rounded-lg p-3">
-              <p className="text-sm text-blue-800">
-                This will take you to report page showing all students and their
-                submission status for all assignments.
-              </p>
-            </div>
-
-            <div className="flex gap-3 pt-4">
-              <Link href="/cr/assignments/report">
-                <button className="flex items-center gap-2 px-3 py-2 bg-blue-600 text-white rounded-lg">
-                  <FiFileText /> View Report
-                </button>
-              </Link>
-              <button
-                onClick={() => setShowReportModal(false)}
-                className="flex-1 bg-gray-300 text-gray-700 py-2 rounded-lg hover:bg-gray-400 transition"
-              >
-                Cancel
-              </button>
-            </div>
-          </div>
-        </div>
-      </div>
-    );
-  };
-
+  // ---------- render ----------
   return (
     <div className="min-h-screen bg-gray-50 py-4 sm:py-8">
       <div className="container mx-auto px-3 sm:px-4 max-w-7xl">
@@ -776,33 +686,17 @@ const CRAssignmentsPage = () => {
                 onClick={() => setShowReportModal(true)}
                 className="flex items-center gap-2 px-3 py-2 sm:px-4 sm:py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition text-sm sm:text-base"
               >
-                <FiFileText className="text-sm sm:text-base" /> Generate Report
+                <FiFileText /> Generate Report
               </button>
               <button
                 onClick={openCreateModal}
                 className="flex items-center gap-2 px-3 py-2 sm:px-4 sm:py-2 bg-green-600 text-white rounded-lg hover:bg-green-700 transition text-sm sm:text-base"
               >
-                <FiPlus className="text-sm sm:text-base" /> Create Assignment
+                <FiPlus /> Create Assignment
               </button>
             </div>
           </div>
         </div>
-
-        {/* Message Display */}
-        {message.text && (
-          <div
-            className={`mb-4 sm:mb-6 p-3 sm:p-4 rounded-lg flex items-center gap-2 text-sm sm:text-base ${
-              message.type === "success"
-                ? "bg-green-50 text-green-800 border border-green-200"
-                : "bg-red-50 text-red-800 border border-red-200"
-            }`}
-          >
-            {message.type === "error" && (
-              <FiAlertCircle className="text-red-600 flex-shrink-0" />
-            )}
-            <span className="break-words">{message.text}</span>
-          </div>
-        )}
 
         {/* Filters */}
         <div className="bg-white rounded-lg shadow-sm border border-gray-200 p-4 mb-6">
@@ -854,6 +748,22 @@ const CRAssignmentsPage = () => {
           </div>
         </div>
 
+        {/* Error / Retry */}
+        {assignmentsError && (
+          <div className="mb-4 sm:mb-6 p-4 rounded-lg bg-red-50 border border-red-200 flex flex-col sm:flex-row items-start sm:items-center gap-3">
+            <FiAlertCircle className="text-red-600 flex-shrink-0" size={20} />
+            <p className="text-sm text-red-800 flex-1 break-words">
+              {assignmentsError}
+            </p>
+            <button
+              onClick={() => fetchAssignments()}
+              className="flex items-center gap-2 px-3 py-1.5 bg-red-600 text-white rounded-lg hover:bg-red-700 text-sm"
+            >
+              <FiRefreshCw size={14} /> Reload
+            </button>
+          </div>
+        )}
+
         {/* Assignments List */}
         <div className="space-y-4">
           {filteredAssignments.length === 0 ? (
@@ -862,8 +772,18 @@ const CRAssignmentsPage = () => {
               <p className="text-gray-500 text-sm sm:text-base">
                 {loading
                   ? "Loading..."
-                  : "No assignments found for your semester"}
+                  : assignmentsError
+                    ? "Could not load assignments"
+                    : "No assignments found for your semester"}
               </p>
+              {assignmentsError && (
+                <button
+                  onClick={() => fetchAssignments()}
+                  className="mt-3 px-3 py-1.5 bg-blue-600 text-white text-sm rounded-lg hover:bg-blue-700 transition inline-flex items-center gap-1"
+                >
+                  <FiRefreshCw size={12} /> Try Again
+                </button>
+              )}
             </div>
           ) : (
             filteredAssignments.map((assignment) => {
@@ -904,7 +824,6 @@ const CRAssignmentsPage = () => {
                               red: "bg-red-100 text-red-700",
                               gray: "bg-gray-100 text-gray-700",
                             };
-
                             return (
                               <span
                                 className={`px-2 py-1 rounded-full text-xs whitespace-nowrap ${statusColors[status.color]}`}
@@ -970,7 +889,9 @@ const CRAssignmentsPage = () => {
                           <FiEdit2 size={16} />
                         </button>
                         <button
-                          onClick={() => handleDeleteAssignment(assignment._id)}
+                          onClick={() =>
+                            handleDeleteAssignment(assignment._id)
+                          }
                           className="p-2 text-red-600 hover:bg-red-50 rounded-lg transition flex-shrink-0"
                           title="Delete Assignment"
                         >
@@ -993,7 +914,6 @@ const CRAssignmentsPage = () => {
                     </div>
                   </div>
 
-                  {/* Submissions List - Collapsible - Mobile Responsive */}
                   {isExpanded && (
                     <div className="border-t border-gray-100 bg-gray-50">
                       <div className="p-3 sm:p-4">
@@ -1013,7 +933,6 @@ const CRAssignmentsPage = () => {
                             No submissions yet
                           </p>
                         ) : (
-                          // Mobile responsive table with horizontal scroll
                           <div className="overflow-x-auto -mx-3 sm:mx-0">
                             <div className="min-w-[500px] sm:min-w-0">
                               <table className="w-full text-xs sm:text-sm">
@@ -1047,11 +966,6 @@ const CRAssignmentsPage = () => {
                                       </td>
                                       <td className="px-2 sm:px-4 py-2 font-medium text-gray-900 break-words max-w-[120px] sm:max-w-none">
                                         {sub.studentName || sub.student?.name}
-                                        {sub.isCR && (
-                                          <span className="ml-1 text-xs bg-yellow-100 text-yellow-700 px-1 py-0.5 rounded whitespace-nowrap">
-                                            You
-                                          </span>
-                                        )}
                                       </td>
                                       <td className="px-2 sm:px-4 py-2 text-gray-600 text-xs sm:text-sm">
                                         {sub.studentCollegeId ||
@@ -1063,22 +977,19 @@ const CRAssignmentsPage = () => {
                                           : "N/A"}
                                       </td>
                                       <td className="px-2 sm:px-4 py-2">
-                                        <span
-                                          className={`inline-block text-xs text-gray-700 px-2 py-0.5 rounded-full font-medium whitespace-nowrap`}
-                                        >
+                                        <span className="inline-block text-xs text-gray-700 px-2 py-0.5 rounded-full font-medium whitespace-nowrap">
                                           {(() => {
-                                            const submittedDate = new Date(
+                                            const sd = new Date(
                                               sub.submittedAt,
                                             );
-                                            const dueDate = new Date(
+                                            const dd = new Date(
                                               assignment?.submissionDate,
                                             );
-                                            submittedDate.setHours(0, 0, 0, 0);
-                                            dueDate.setHours(0, 0, 0, 0);
-
-                                            return submittedDate <= dueDate
-                                              ? "✅On Time"
-                                              : "⚠️Late";
+                                            sd.setHours(0, 0, 0, 0);
+                                            dd.setHours(0, 0, 0, 0);
+                                            return sd <= dd
+                                              ? "✅ On Time"
+                                              : "⚠️ Late";
                                           })()}
                                         </span>
                                       </td>
@@ -1099,16 +1010,53 @@ const CRAssignmentsPage = () => {
         </div>
 
         {/* Report Modal */}
-        {showReportModal && <ReportModal />}
+        {showReportModal && (
+          <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-2 sm:p-4">
+            <div className="bg-white rounded-2xl shadow-xl w-full max-w-md">
+              <div className="flex justify-between items-center p-6 border-b border-gray-200">
+                <h2 className="text-xl font-semibold text-gray-900">
+                  Generate Assignment Report
+                </h2>
+                <button
+                  onClick={() => setShowReportModal(false)}
+                  className="text-gray-400 hover:text-gray-600"
+                >
+                  <FiX size={24} />
+                </button>
+              </div>
+              <div className="p-6 space-y-4">
+                <div className="bg-blue-50 border border-blue-200 rounded-lg p-3">
+                  <p className="text-sm text-blue-800">
+                    This will take you to the report page showing all students
+                    and their submission status for all assignments.
+                  </p>
+                </div>
+                <div className="flex gap-3 pt-4">
+                  <Link href="/cr/assignments/report" className="flex-1">
+                    <button className="w-full flex items-center justify-center gap-2 px-3 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700">
+                      <FiFileText /> View Report
+                    </button>
+                  </Link>
+                  <button
+                    onClick={() => setShowReportModal(false)}
+                    className="flex-1 bg-gray-300 text-gray-700 py-2 rounded-lg hover:bg-gray-400 transition"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
 
-        {/* Submission Modal - Mobile Responsive */}
+        {/* Submission Modal */}
         {showSubmissionModal && selectedAssignment && (
           <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-2 sm:p-4">
             <div className="bg-white rounded-2xl shadow-xl w-full max-w-2xl max-h-[90vh] overflow-y-auto">
               <div className="sticky top-0 bg-white z-10 flex justify-between items-center p-4 sm:p-6 border-b border-gray-200">
                 <h2 className="text-lg sm:text-xl font-semibold text-gray-900 pr-4">
                   Submit:{" "}
-                  {selectedAssignment.title.length > 30
+                  {selectedAssignment.title?.length > 30
                     ? selectedAssignment.title.substring(0, 30) + "..."
                     : selectedAssignment.title}
                 </h2>
@@ -1124,7 +1072,6 @@ const CRAssignmentsPage = () => {
                 onSubmit={handleSubmitAssignment}
                 className="p-4 sm:p-6 space-y-4"
               >
-                {/* Submission Date */}
                 <div>
                   <label className="block text-gray-700 mb-2 font-medium text-sm sm:text-base">
                     Submission Date *
@@ -1146,7 +1093,6 @@ const CRAssignmentsPage = () => {
                   </p>
                 </div>
 
-                {/* Add by College ID */}
                 <div>
                   <label className="block text-gray-700 mb-2 font-medium text-sm sm:text-base">
                     Add by College ID (comma separated)
@@ -1163,23 +1109,9 @@ const CRAssignmentsPage = () => {
                         }
                       }}
                     />
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        const input = e.target.previousSibling;
-                        if (input.value) {
-                          addMultipleStudents(input.value);
-                          input.value = "";
-                        }
-                      }}
-                      className="px-4 py-2 bg-gray-600 text-white rounded-lg hover:bg-gray-700 text-sm"
-                    >
-                      Add
-                    </button>
                   </div>
                 </div>
 
-                {/* Search and Add Student */}
                 <div>
                   <label className="block text-gray-700 mb-2 font-medium text-sm sm:text-base">
                     Search and Add Student
@@ -1214,7 +1146,6 @@ const CRAssignmentsPage = () => {
                   </div>
                 </div>
 
-                {/* Selected Students List */}
                 <div>
                   <label className="block text-gray-700 mb-2 font-medium text-sm sm:text-base">
                     Selected Students ({submissionData.studentIds.length})
@@ -1261,9 +1192,8 @@ const CRAssignmentsPage = () => {
                   <p className="text-xs sm:text-sm text-yellow-800 flex items-center gap-2">
                     <FiAlertCircle className="flex-shrink-0" />
                     <span>
-                      {
-                        "Submissions will be marked as 'Late' if the submission date is after the due date."
-                      }
+                      Submissions will be marked as &apos;Late&apos; if the
+                      submission date is after the due date.
                     </span>
                   </p>
                 </div>
@@ -1294,7 +1224,7 @@ const CRAssignmentsPage = () => {
           </div>
         )}
 
-        {/* Create/Edit Assignment Modal - Mobile Responsive */}
+        {/* Create/Edit Modal */}
         {showCreateModal && (
           <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-2 sm:p-4">
             <div className="bg-white rounded-2xl shadow-xl w-full max-w-4xl max-h-[90vh] overflow-y-auto">
@@ -1314,7 +1244,6 @@ const CRAssignmentsPage = () => {
                 onSubmit={handleCreateAssignment}
                 className="p-4 sm:p-6 space-y-4"
               >
-                {/* Title */}
                 <div>
                   <label className="block text-gray-700 mb-2 font-medium text-sm sm:text-base">
                     Title *
@@ -1329,7 +1258,6 @@ const CRAssignmentsPage = () => {
                   />
                 </div>
 
-                {/* Description */}
                 <div>
                   <label className="block text-gray-700 mb-2 font-medium text-sm sm:text-base">
                     Description *
@@ -1344,7 +1272,6 @@ const CRAssignmentsPage = () => {
                   />
                 </div>
 
-                {/* Course Selection */}
                 <div>
                   <label className="block text-gray-700 mb-2 font-medium text-sm sm:text-base">
                     Course *
@@ -1365,7 +1292,6 @@ const CRAssignmentsPage = () => {
                   </select>
                 </div>
 
-                {/* Chapter */}
                 <div>
                   <label className="block text-gray-700 mb-2 font-medium text-sm sm:text-base">
                     Chapter
@@ -1379,7 +1305,6 @@ const CRAssignmentsPage = () => {
                   />
                 </div>
 
-                {/* Semester (Read-only) */}
                 <div>
                   <label className="block text-gray-700 mb-2 font-medium text-sm sm:text-base">
                     Semester
@@ -1392,7 +1317,6 @@ const CRAssignmentsPage = () => {
                   />
                 </div>
 
-                {/* Submission Date and Due Date */}
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div>
                     <label className="block text-gray-700 mb-2 font-medium text-sm sm:text-base">
@@ -1408,7 +1332,6 @@ const CRAssignmentsPage = () => {
                   </div>
                 </div>
 
-                {/* Instructions */}
                 <div>
                   <label className="block text-gray-700 mb-2 font-medium text-sm sm:text-base">
                     Instructions
@@ -1433,7 +1356,7 @@ const CRAssignmentsPage = () => {
                         <div className="flex-1 grid grid-cols-2 gap-2">
                           <input
                             type="text"
-                            placeholder="Resource title (e.g., Reference Book)"
+                            placeholder="Resource title"
                             value={resource.title}
                             onChange={(e) =>
                               updateResource(index, "title", e.target.value)
@@ -1442,7 +1365,7 @@ const CRAssignmentsPage = () => {
                           />
                           <input
                             type="url"
-                            placeholder="Resource URL or link"
+                            placeholder="Resource URL"
                             value={resource.url}
                             onChange={(e) =>
                               updateResource(index, "url", e.target.value)
@@ -1469,82 +1392,81 @@ const CRAssignmentsPage = () => {
                       <FiPlus size={14} /> Add Resource
                     </button>
                   </div>
-                  <p className="text-xs text-gray-500 mt-1">
-                    Add study materials, reference links, or additional
-                    resources for students
-                  </p>
                 </div>
 
-                {/* PDF File Upload */}
+                {/* PDF upload with preview */}
                 <div>
                   <label className="block text-gray-700 mb-2 font-medium text-sm sm:text-base">
-                    PDF File *
+                    PDF File
                   </label>
-                  <div className="relative border-2 border-dashed border-gray-300 rounded-lg p-6 transition-colors hover:border-blue-400 hover:bg-blue-50/30">
-                    <input
-                      type="file"
-                      accept=".pdf"
-                      onChange={handleFileChange}
-                      className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
-                    />
-                    <div className="flex flex-col items-center justify-center text-center pointer-events-none">
-                      <svg
-                        className="w-10 h-10 text-gray-400 mb-2"
-                        fill="none"
-                        stroke="currentColor"
-                        viewBox="0 0 24 24"
-                      >
-                        <path
-                          strokeLinecap="round"
-                          strokeLinejoin="round"
-                          strokeWidth={2}
-                          d="M7 16a4 4 0 01-.88-7.903A5 5 0 1115.9 6L16 6a5 5 0 011 9.9M15 13l-3-3m0 0l-3 3m3-3v12"
-                        />
-                      </svg>
-                      <p className="text-gray-600 text-sm font-medium">
-                        Click to upload or drag and drop
-                      </p>
-                      <p className="text-gray-400 text-xs mt-1">
-                        PDF files only
-                      </p>
+
+                  {!formData.pdfFile && (
+                    <div className="relative border-2 border-dashed border-gray-300 rounded-lg p-6 transition-colors hover:border-blue-400 hover:bg-blue-50/30">
+                      <input
+                        type="file"
+                        accept=".pdf"
+                        onChange={handleFileChange}
+                        className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
+                      />
+                      <div className="flex flex-col items-center justify-center text-center pointer-events-none">
+                        <svg
+                          className="w-10 h-10 text-gray-400 mb-2"
+                          fill="none"
+                          stroke="currentColor"
+                          viewBox="0 0 24 24"
+                        >
+                          <path
+                            strokeLinecap="round"
+                            strokeLinejoin="round"
+                            strokeWidth={2}
+                            d="M7 16a4 4 0 01-.88-7.903A5 5 0 1115.9 6L16 6a5 5 0 011 9.9M15 13l-3-3m0 0l-3 3m3-3v12"
+                          />
+                        </svg>
+                        <p className="text-gray-600 text-sm font-medium">
+                          Click to upload or drag and drop
+                        </p>
+                        <p className="text-gray-400 text-xs mt-1">
+                          PDF files only • Max 10MB
+                        </p>
+                      </div>
                     </div>
-                  </div>
-                  {isEditing && (
-                    <p className="text-xs text-gray-500 mt-2 flex items-center gap-1">
-                      <svg
-                        className="w-3 h-3"
-                        fill="currentColor"
-                        viewBox="0 0 20 20"
-                      >
-                        <path
-                          fillRule="evenodd"
-                          d="M18 10a8 8 0 11-16 0 8 8 0 0116 0zm-7-4a1 1 0 11-2 0 1 1 0 012 0zM9 9a1 1 0 000 2v3a1 1 0 001 1h1a1 1 0 100-2v-3a1 1 0 00-1-1H9z"
-                          clipRule="evenodd"
-                        />
-                      </svg>
-                      Leave empty to keep existing file
+                  )}
+
+                  {formData.pdfFile && pdfPreviewUrl && (
+                    <div className="border border-gray-200 rounded-lg overflow-hidden bg-gray-50">
+                      <div className="flex items-center justify-between gap-2 px-3 py-2 bg-white border-b border-gray-200">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <FaFilePdf className="text-red-500 flex-shrink-0" />
+                          <p className="text-sm text-gray-800 truncate">
+                            {formData.pdfFile.name}
+                          </p>
+                          <p className="text-xs text-gray-500 whitespace-nowrap">
+                            ({(formData.pdfFile.size / 1024).toFixed(0)} KB)
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={clearSelectedPdf}
+                          className="p-1 text-red-600 hover:bg-red-50 rounded transition flex-shrink-0"
+                          title="Remove file"
+                        >
+                          <FiX size={16} />
+                        </button>
+                      </div>
+                      <iframe
+                        src={pdfPreviewUrl}
+                        title="PDF preview"
+                        className="w-full h-64 bg-white"
+                      />
+                    </div>
+                  )}
+
+                  {isEditing && !formData.pdfFile && (
+                    <p className="text-xs text-gray-500 mt-2">
+                      Leave empty to keep existing file.
                     </p>
                   )}
-                  <p className="text-xs text-gray-500 mt-2">
-                    Maximum file size: 10MB. Only PDF files are allowed.
-                  </p>
                 </div>
-
-                {/* Message Display */}
-                {message.text && (
-                  <div
-                    className={`mb-4 sm:mb-6 p-3 sm:p-4 rounded-lg flex items-center gap-2 text-sm sm:text-base ${
-                      message.type === "success"
-                        ? "bg-green-50 text-green-800 border border-green-200"
-                        : "bg-red-50 text-red-800 border border-red-200"
-                    }`}
-                  >
-                    {message.type === "error" && (
-                      <FiAlertCircle className="text-red-600 flex-shrink-0" />
-                    )}
-                    <span className="break-words">{message.text}</span>
-                  </div>
-                )}
 
                 <div className="flex flex-col sm:flex-row gap-3 pt-4">
                   <button
